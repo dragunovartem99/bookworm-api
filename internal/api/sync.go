@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/dragunovartem99/bookworm-api/internal/store"
 )
@@ -114,18 +115,8 @@ func validDayKey(day string) bool {
 	if day == "" {
 		return true
 	}
-	if len(day) != 10 || day[4] != '-' || day[7] != '-' {
-		return false
-	}
-	for i := 0; i < len(day); i++ {
-		if i == 4 || i == 7 {
-			continue
-		}
-		if day[i] < '0' || day[i] > '9' {
-			return false
-		}
-	}
-	return true
+	_, err := time.Parse("2006-01-02", day)
+	return err == nil
 }
 
 func validResetPrefix(prefix string) bool {

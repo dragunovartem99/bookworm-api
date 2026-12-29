@@ -57,14 +57,15 @@ Contract in [`openapi.yaml`](openapi.yaml). Every failure answers with `{ "error
 | `GET /me` | Bearer session | `{id, username}` of the caller |
 | `GET /auth/lichess/token` | Bearer session | Returns the stored Lichess `accessToken`, or 404 |
 | `DELETE /auth/lichess/token` | Bearer session | Removes the stored Lichess token (keeps progress) |
-| `POST /sync` | Bearer session | Applies `{since, studies, progress, resets, stats?}` and returns rows with `seq > since`, server winners for losing pushes, all `resets` and current `seq` (`since: 0` = full state) |
+| `POST /sync` | Bearer session | Applies `{since, studies, progress, resets, stats?}` and returns rows with `seq > since` (or all rows after a conflict), all `resets` and current `seq` (`since: 0` = full state) |
 
 ### Sync semantics
 
 - **Per-card last-write-wins by `reviewedAt`**: `ON CONFLICT ... DO UPDATE ... WHERE excluded.reviewed_at >=
   card_progress.reviewed_at` runs inside a single `BEGIN IMMEDIATE` transaction. `deleted: true` rows are
-  tombstones (`reviewedAt` = deletion timestamp, used for pruned PGN branches). Deleting a study marks its
-  existing active progress rows as tombstones and writes a `studyId:` reset watermark at `study.updatedAt`.
+  tombstones (`reviewedAt` = deletion timestamp, used for pruned PGN branches). Deleting a study writes only
+  a `studyId:` reset watermark at `study.updatedAt`; existing card rows are filtered by that watermark rather
+  than rewritten.
   Study tombstones travel in deltas and full pulls (`since: 0`) so clients remove deleted studies.
 - **Scope reset watermarks (no tombstone fan-out)**: `resets` upserts `{prefix, resetAt}` into `scope_resets`
   (LWW by `resetAt`). Cards (existing or incoming) under `prefix` with `reviewedAt <= resetAt` are treated
@@ -79,9 +80,9 @@ Contract in [`openapi.yaml`](openapi.yaml). Every failure answers with `{ "error
   adding optional fields never breaks older clients with HTTP 400.
 - **Stats last writer wins by `updatedAt`**: `/sync` responses always include current `stats` whenever a
   stats row exists (no `seq` column on `user_stats`), so losing stats pushes get the winning value back immediately.
-- **Every losing pushed key gets a winner back**: losing study/card writes keep their old `seq`, and the server
-  explicitly includes their current winning rows in the same response. The client acks outbox entries by
-  its own local revision number, never by comparing mutable payload fields.
+- **Every losing pushed key gets a winner back**: losing study/card writes keep their old `seq`; if any push
+  loses, the server returns a full snapshot (conflicts are rare) instead of running separate per-key winner
+  queries. The client acks outbox entries by its own local revision number, never by comparing mutable fields.
 - **Sequence cursor**: a `POST /sync` batch containing `studies` or `progress` increments `users.seq` by one
   and stamps written rows with the new batch `seq`. Pull-only, reset-only and stats-only batches do not
   advance `seq`. If a client sends a cursor ahead of the server's (e.g. after a database restore), the read

@@ -125,9 +125,9 @@ paths:
                 (last writer wins by `resetAt` per prefix, without
                 per-card tombstone fan-out) and user stats (last writer wins by
                 `stats.updatedAt`). Cards with `reviewedAt <= resetAt` under a scope
-                prefix are covered by that reset and never returned. Returns every row with
-                sequence > `since`, server winners for losing pushes, all current
-                `resets` and current `stats` when present (stats are always returned
+                prefix are covered by that reset and never returned. Returns rows with
+                sequence > `since`, or a full snapshot when any pushed row loses, plus all
+                current `resets` and current `stats` when present (stats are always returned
                 when present and are not carried by `seq`). Only batches containing
                 `studies` or `progress` advance `seq`. Unknown JSON fields are ignored
                 for forward compatibility. Missing user rows for valid stateless
@@ -140,7 +140,7 @@ paths:
                             $ref: "#/components/schemas/SyncRequest"
             responses:
                 "200":
-                    description: Merged delta after applying this batch
+                    description: Merged delta, or full snapshot after a conflict
                     content:
                         application/json:
                             schema:
@@ -214,7 +214,7 @@ components:
                     description: Client modification timestamp (Unix ms); server last-write-wins key (0 is replaced with server time)
         CardProgress:
             type: object
-            description: Times are Unix epoch milliseconds; interval is in days. deleted=true marks a pruned-branch or reset tombstone using reviewedAt.
+            description: Times are Unix epoch milliseconds; interval is in days. deleted=true marks a pruned-branch tombstone using reviewedAt.
             required: [cardKey, dueAt, interval, reviews, lapses, reviewedAt, deleted]
             properties:
                 cardKey:

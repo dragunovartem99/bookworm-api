@@ -35,22 +35,20 @@ const (
 )
 
 type server struct {
-	store          *store.Store
-	lichess        Lichess
-	signer         *auth.Signer
-	cipher         *auth.TokenCipher
-	allowedOrigins []string
-	log            *slog.Logger
+	store   *store.Store
+	lichess Lichess
+	signer  *auth.Signer
+	cipher  *auth.TokenCipher
+	log     *slog.Logger
 }
 
 func NewServer(opts Options) http.Handler {
 	s := &server{
-		store:          opts.Store,
-		lichess:        opts.Lichess,
-		signer:         opts.Signer,
-		cipher:         opts.Cipher,
-		allowedOrigins: opts.AllowedOrigins,
-		log:            opts.Logger,
+		store:   opts.Store,
+		lichess: opts.Lichess,
+		signer:  opts.Signer,
+		cipher:  opts.Cipher,
+		log:     opts.Logger,
 	}
 	if s.log == nil {
 		s.log = slog.Default()

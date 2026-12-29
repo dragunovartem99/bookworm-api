@@ -81,6 +81,9 @@ func TestSyncDeltaAndLastWriteWins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(updated.Studies) != 1 {
+		t.Fatalf("conflict should return a full snapshot, got studies: %+v", updated.Studies)
+	}
 	byKeyUpdated := map[string]CardProgress{}
 	for _, card := range updated.Progress {
 		byKeyUpdated[card.CardKey] = card
@@ -123,7 +126,7 @@ func TestSyncDeltaAndLastWriteWins(t *testing.T) {
 	}
 }
 
-func TestStudyDeletionBumpsCardTombstoneTimestamps(t *testing.T) {
+func TestStudyDeletionWatermarkRejectsStaleCards(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	createUser(t, s, "alice", "tok")
@@ -138,13 +141,22 @@ func TestStudyDeletionBumpsCardTombstoneTimestamps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Study deleted at t=5000: card tombstone must carry at least t=5000,
-	// so a stale concurrent non-deleted review from t=3000 cannot revive it.
+	// The study deletion watermark rejects stale reviews without rewriting
+	// every existing card row.
 	_, err = s.Sync(ctx, "alice", SyncInput{
 		Studies: []Study{{StudyID: "abcdefgh", Deleted: true, UpdatedAt: 5000}},
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	var reviewedAt int64
+	var deleted bool
+	if err := s.db.QueryRow(`SELECT reviewed_at, deleted FROM card_progress WHERE lichess_id = ? AND card_key = ?`,
+		"alice", "abcdefgh:c1:white:e2e4").Scan(&reviewedAt, &deleted); err != nil {
+		t.Fatal(err)
+	}
+	if reviewedAt != 2000 || deleted {
+		t.Fatalf("deletion should not rewrite card rows: reviewedAt=%d deleted=%v", reviewedAt, deleted)
 	}
 	_, err = s.Sync(ctx, "alice", SyncInput{
 		Progress: []CardProgress{

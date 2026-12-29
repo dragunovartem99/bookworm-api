@@ -26,9 +26,9 @@ type Snapshot struct {
 	Stats    *UserStats     `json:"stats,omitempty"`
 }
 
-// Sync ensures the user row exists, applies one batch and returns changes since
-// input.Since plus server winners for losing pushes, all current scope resets
-// and current stats. Only study/progress batches advance the sequence cursor;
+// Sync ensures the user row exists and applies one batch. It returns changes
+// since input.Since, or a full snapshot when a push loses, plus all current
+// scope resets and stats. Only study/progress batches advance the sequence cursor;
 // resets and stats are always included in full and never move it on their own.
 func (s *Store) Sync(ctx context.Context, userID string, input SyncInput) (Snapshot, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -63,7 +63,7 @@ ON CONFLICT (lichess_id) DO NOTHING
 		}
 	}
 
-	losingStudyIDs := make([]string, 0)
+	hasConflict := false
 	for _, study := range input.Studies {
 		if study.UpdatedAt == 0 {
 			study.UpdatedAt = nowMs
@@ -71,7 +71,7 @@ ON CONFLICT (lichess_id) DO NOTHING
 		if study.Color == "" {
 			study.Color = "white"
 		}
-		result, err := tx.StmtContext(ctx, s.upsertStudy).ExecContext(ctx,
+		result, err := tx.ExecContext(ctx, upsertStudySQL,
 			userID, study.StudyID, study.Title, study.Color, study.Deleted, study.UpdatedAt, batchSeq)
 		if err != nil {
 			return Snapshot{}, fmt.Errorf("upsert study %s: %w", study.StudyID, err)
@@ -81,19 +81,13 @@ ON CONFLICT (lichess_id) DO NOTHING
 			return Snapshot{}, err
 		}
 		if won == 0 {
-			losingStudyIDs = append(losingStudyIDs, study.StudyID)
+			hasConflict = true
 			continue
 		}
 		if study.Deleted {
 			prefix := study.StudyID + ":"
 			if _, err := tx.ExecContext(ctx, upsertResetSQL, userID, prefix, study.UpdatedAt); err != nil {
 				return Snapshot{}, fmt.Errorf("reset progress for deleted study %s: %w", study.StudyID, err)
-			}
-			if _, err := tx.ExecContext(ctx, `
-UPDATE card_progress SET deleted = 1, reviewed_at = MAX(reviewed_at, ?), seq = ?
-WHERE lichess_id = ? AND substr(card_key, 1, ?) = ? AND deleted = 0
-`, study.UpdatedAt, batchSeq, userID, len(prefix), prefix); err != nil {
-				return Snapshot{}, fmt.Errorf("tombstone progress for study %s: %w", study.StudyID, err)
 			}
 		}
 	}
@@ -109,15 +103,14 @@ WHERE lichess_id = ? AND substr(card_key, 1, ?) = ? AND deleted = 0
 		return Snapshot{}, err
 	}
 
-	losingCardKeys := make([]string, 0)
 	for _, card := range input.Progress {
 		// Watermarks beat any write at or before resetAt, including cards the
 		// server has never stored. Rejected cards are not written to SQLite.
 		if resetAt, ok := coveringReset(resets, card.CardKey); ok && card.ReviewedAt <= resetAt {
-			losingCardKeys = append(losingCardKeys, card.CardKey)
+			hasConflict = true
 			continue
 		}
-		result, err := tx.StmtContext(ctx, s.upsertProgress).ExecContext(ctx,
+		result, err := tx.ExecContext(ctx, upsertProgressSQL,
 			userID, card.CardKey, card.DueAt, card.Interval, card.Reviews, card.Lapses, card.ReviewedAt, card.Deleted, batchSeq)
 		if err != nil {
 			return Snapshot{}, fmt.Errorf("upsert progress %s: %w", card.CardKey, err)
@@ -127,32 +120,29 @@ WHERE lichess_id = ? AND substr(card_key, 1, ?) = ? AND deleted = 0
 			return Snapshot{}, err
 		}
 		if won == 0 {
-			losingCardKeys = append(losingCardKeys, card.CardKey)
+			hasConflict = true
 		}
 	}
 
 	if input.Stats != nil {
-		if _, err := tx.StmtContext(ctx, s.upsertStats).ExecContext(ctx,
+		if _, err := tx.ExecContext(ctx, upsertStatsSQL,
 			userID, input.Stats.TotalPoints, input.Stats.StreakDays, input.Stats.LastDay, input.Stats.UpdatedAt); err != nil {
 			return Snapshot{}, fmt.Errorf("upsert stats: %w", err)
 		}
 	}
 
 	since := min(input.Since, batchSeq)
+	if hasConflict {
+		// Conflicts are rare. A full snapshot includes every winning row without
+		// separate per-key queries and duplicate-prone merge logic.
+		since = 0
+	}
 	snapshot, err := readSnapshot(ctx, tx, userID, since, resets)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	snapshot.Seq = batchSeq
 	snapshot.Epoch = s.epoch
-
-	if err := appendLosingStudies(ctx, tx, userID, losingStudyIDs, &snapshot); err != nil {
-		return Snapshot{}, err
-	}
-	if err := appendLosingProgress(ctx, tx, userID, losingCardKeys, &snapshot); err != nil {
-		return Snapshot{}, err
-	}
-	snapshot.Progress = withoutResetCards(snapshot.Progress, resets)
 
 	if err := tx.Commit(); err != nil {
 		return Snapshot{}, err
@@ -277,44 +267,6 @@ func scanStudy(row rowScanner) (Study, error) {
 	return study, err
 }
 
-func appendLosingStudies(ctx context.Context, tx *sql.Tx, userID string, ids []string, snapshot *Snapshot) error {
-	seen := make(map[string]bool, len(snapshot.Studies))
-	for _, study := range snapshot.Studies {
-		seen[study.StudyID] = true
-	}
-	for start := 0; start < len(ids); start += 500 {
-		chunk := ids[start:min(start+500, len(ids))]
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		args := make([]any, 0, len(chunk)+1)
-		args = append(args, userID)
-		for _, id := range chunk {
-			args = append(args, id)
-		}
-		rows, err := tx.QueryContext(ctx,
-			`SELECT study_id, title, color, deleted, updated_at FROM user_studies WHERE lichess_id = ? AND study_id IN (`+placeholders+`)`, args...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			study, err := scanStudy(rows)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			if !seen[study.StudyID] {
-				seen[study.StudyID] = true
-				snapshot.Studies = append(snapshot.Studies, study)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-	}
-	return nil
-}
-
 func readProgress(ctx context.Context, tx *sql.Tx, userID string, since int64) ([]CardProgress, error) {
 	rows, err := tx.QueryContext(ctx, `
 SELECT card_key, due_at, interval, reviews, lapses, reviewed_at, deleted
@@ -342,42 +294,4 @@ func scanCard(row rowScanner) (CardProgress, error) {
 	var card CardProgress
 	err := row.Scan(&card.CardKey, &card.DueAt, &card.Interval, &card.Reviews, &card.Lapses, &card.ReviewedAt, &card.Deleted)
 	return card, err
-}
-
-func appendLosingProgress(ctx context.Context, tx *sql.Tx, userID string, keys []string, snapshot *Snapshot) error {
-	seen := make(map[string]bool, len(snapshot.Progress))
-	for _, card := range snapshot.Progress {
-		seen[card.CardKey] = true
-	}
-	for start := 0; start < len(keys); start += 500 {
-		chunk := keys[start:min(start+500, len(keys))]
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
-		args := make([]any, 0, len(chunk)+1)
-		args = append(args, userID)
-		for _, key := range chunk {
-			args = append(args, key)
-		}
-		rows, err := tx.QueryContext(ctx,
-			`SELECT card_key, due_at, interval, reviews, lapses, reviewed_at, deleted FROM card_progress WHERE lichess_id = ? AND card_key IN (`+placeholders+`)`, args...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			card, err := scanCard(rows)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			if !seen[card.CardKey] {
-				seen[card.CardKey] = true
-				snapshot.Progress = append(snapshot.Progress, card)
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
-	}
-	return nil
 }

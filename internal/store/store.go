@@ -52,15 +52,11 @@ type UserStats struct {
 }
 
 type Store struct {
-	db             *sql.DB
-	epoch          string
-	upsertStudy    *sql.Stmt
-	upsertProgress *sql.Stmt
-	upsertStats    *sql.Stmt
+	db    *sql.DB
+	epoch string
 }
 
-// Open opens (or creates) the SQLite database, applies the idempotent schema
-// and prepares statements.
+// Open opens (or creates) the SQLite database and applies the idempotent schema.
 func Open(path string) (*Store, error) {
 	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate"
 
@@ -82,31 +78,10 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("ensure epoch: %w", err)
 	}
 
-	upsertStudy, err := db.Prepare(upsertStudySQL)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	upsertProgress, err := db.Prepare(upsertProgressSQL)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-	upsertStats, err := db.Prepare(upsertStatsSQL)
-	if err != nil {
-		db.Close()
-		return nil, err
-	}
-
-	return &Store{
-		db: db, epoch: epoch, upsertStudy: upsertStudy, upsertProgress: upsertProgress, upsertStats: upsertStats,
-	}, nil
+	return &Store{db: db, epoch: epoch}, nil
 }
 
 func (s *Store) Close() error {
-	s.upsertStudy.Close()
-	s.upsertProgress.Close()
-	s.upsertStats.Close()
 	return s.db.Close()
 }
 

@@ -98,13 +98,14 @@ func (r *statusRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
-// clientIP trusts X-Forwarded-For because Caddy is the only public entry point
-// and the container port is bound to loopback.
+// clientIP uses the rightmost X-Forwarded-For entry (appended by Caddy) rather
+// than the leftmost one, which a client can spoof in its own header. The
+// container port is bound to loopback, so Caddy is the public entry point.
 func clientIP(r *http.Request) string {
 	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		first, _, _ := strings.Cut(forwarded, ",")
-		if first = strings.TrimSpace(first); first != "" {
-			return first
+		parts := strings.Split(forwarded, ",")
+		if last := strings.TrimSpace(parts[len(parts)-1]); last != "" {
+			return last
 		}
 	}
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {

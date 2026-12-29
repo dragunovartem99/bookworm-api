@@ -81,8 +81,12 @@ func TestSyncDeltaAndLastWriteWins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(updated.Progress) != 1 || updated.Progress[0].CardKey != "c2" {
-		t.Fatalf("stale c1 must be skipped in delta, got %+v", updated.Progress)
+	byKeyUpdated := map[string]CardProgress{}
+	for _, card := range updated.Progress {
+		byKeyUpdated[card.CardKey] = card
+	}
+	if byKeyUpdated["c2"].Interval != 3 || byKeyUpdated["c1"].Interval != 1 || byKeyUpdated["c1"].ReviewedAt != 200 {
+		t.Fatalf("expected winning c1 echo and updated c2 in response, got %+v", updated.Progress)
 	}
 
 	full, err := s.Changes(ctx, "alice", 0)

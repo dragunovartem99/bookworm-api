@@ -171,6 +171,7 @@ type syncResponse struct {
 	Seq      int64                `json:"seq"`
 	Studies  []store.Study        `json:"studies"`
 	Progress []store.CardProgress `json:"progress"`
+	Stats    *store.UserStats     `json:"stats"`
 }
 
 func TestSyncAcrossDevices(t *testing.T) {
@@ -284,6 +285,20 @@ func TestValidationCORSAndRateLimit(t *testing.T) {
 	h.handler.ServeHTTP(rec, foreign)
 	if rec.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Error("foreign origin received CORS allow header")
+	}
+
+	// Tombstone fields are accepted and round-trip through the real handler.
+	withTombstone := h.do(http.MethodPost, "/sync", token, map[string]any{
+		"since": 0,
+		"progress": []map[string]any{
+			{"cardKey": "s:c:color:k", "dueAt": 0, "interval": 0, "reviews": 0, "lapses": 0, "reviewedAt": 1000, "deleted": true},
+		},
+	})
+	if withTombstone.Code != http.StatusOK {
+		t.Fatalf("tombstone sync = %d %s", withTombstone.Code, withTombstone.Body.String())
+	}
+	if tombSnap := decodeBody[syncResponse](t, withTombstone); len(tombSnap.Progress) != 1 || !tombSnap.Progress[0].Deleted {
+		t.Fatalf("tombstone roundtrip = %+v", tombSnap)
 	}
 
 	// Sign-in limiter allows signInRequests per window and then returns 429.

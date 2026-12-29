@@ -78,6 +78,9 @@ func validateSync(body *syncRequest) error {
 		if len(study.Title) > 512 {
 			return badRequest("study title must be at most 512 bytes")
 		}
+		if study.UpdatedAt < 0 || study.UpdatedAt > maxEpochMillis {
+			return badRequest("study updatedAt must be a non-negative epoch millisecond")
+		}
 		if study.Color == "" {
 			study.Color = "white"
 		}
@@ -87,11 +90,12 @@ func validateSync(body *syncRequest) error {
 	}
 
 	for _, card := range body.Progress {
-		if len(card.CardKey) == 0 || len(card.CardKey) > 512 {
-			return badRequest("cardKey must be 1-512 bytes")
+		if len(card.CardKey) == 0 || len(card.CardKey) > 2048 {
+			return badRequest("cardKey must be 1-2048 bytes")
 		}
-		if card.DueAt < 0 || card.Interval < 0 || card.Reviews < 0 || card.Lapses < 0 || card.ReviewedAt < 0 {
-			return badRequest("card progress fields must be non-negative integers")
+		if card.DueAt < 0 || card.DueAt > maxEpochMillis || card.Interval < 0 || card.Reviews < 0 ||
+			card.Lapses < 0 || card.ReviewedAt < 0 || card.ReviewedAt > maxEpochMillis {
+			return badRequest("card progress fields must be non-negative timestamps and integers")
 		}
 	}
 
@@ -102,8 +106,10 @@ func validateSync(body *syncRequest) error {
 	return nil
 }
 
+const maxEpochMillis = int64(9_007_199_254_740_991) // Number.MAX_SAFE_INTEGER
+
 func validateStats(stats *store.UserStats) error {
-	if stats.TotalPoints < 0 || stats.StreakDays < 0 || stats.UpdatedAt < 0 {
+	if stats.TotalPoints < 0 || stats.StreakDays < 0 || stats.UpdatedAt < 0 || stats.UpdatedAt > maxEpochMillis {
 		return badRequest("stats fields must be non-negative integers")
 	}
 	if !validDayKey(stats.LastDay) {

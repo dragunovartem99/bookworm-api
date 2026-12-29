@@ -123,6 +123,47 @@ func TestSyncDeltaAndLastWriteWins(t *testing.T) {
 	}
 }
 
+func TestStudyDeletionBumpsCardTombstoneTimestamps(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	createUser(t, s, "alice", "tok")
+
+	_, err := s.Sync(ctx, "alice", SyncInput{
+		Studies: []Study{{StudyID: "abcdefgh", Title: "Sicilian", Color: "white", UpdatedAt: 1000}},
+		Progress: []CardProgress{
+			{CardKey: "abcdefgh:c1:white:e2e4", DueAt: 5000, ReviewedAt: 2000},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Study deleted at t=5000: card tombstone must carry at least t=5000,
+	// so a stale concurrent non-deleted review from t=3000 cannot revive it.
+	_, err = s.Sync(ctx, "alice", SyncInput{
+		Studies: []Study{{StudyID: "abcdefgh", Deleted: true, UpdatedAt: 5000}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.Sync(ctx, "alice", SyncInput{
+		Progress: []CardProgress{
+			{CardKey: "abcdefgh:c1:white:e2e4", DueAt: 9000, ReviewedAt: 3000},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	full, err := s.Changes(ctx, "alice", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Progress) != 1 || !full.Progress[0].Deleted || full.Progress[0].ReviewedAt != 5000 {
+		t.Fatalf("stale card write revived deleted study progress: %+v", full.Progress)
+	}
+}
+
 func TestConcurrentSync(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()

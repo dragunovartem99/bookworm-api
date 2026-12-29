@@ -98,11 +98,13 @@ func (s *Store) Sync(ctx context.Context, userID string, input SyncInput) (Snaps
 			continue
 		}
 		if study.Deleted {
+			// Bump reviewed_at to at least the deletion timestamp so concurrent
+			// non-deleted card writes with older timestamps cannot revive them.
 			prefix := study.StudyID + ":"
 			if _, err := tx.ExecContext(ctx, `
-UPDATE card_progress SET deleted = 1, seq = ?
+UPDATE card_progress SET deleted = 1, reviewed_at = MAX(reviewed_at, ?), seq = ?
 WHERE lichess_id = ? AND substr(card_key, 1, ?) = ? AND deleted = 0
-`, batchSeq, userID, len(prefix), prefix); err != nil {
+`, study.UpdatedAt, batchSeq, userID, len(prefix), prefix); err != nil {
 				return Snapshot{}, fmt.Errorf("tombstone progress for study %s: %w", study.StudyID, err)
 			}
 		}

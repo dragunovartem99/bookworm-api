@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -169,8 +168,10 @@ func TestHealthAndAuth(t *testing.T) {
 
 type syncResponse struct {
 	Seq      int64                `json:"seq"`
+	Epoch    string               `json:"epoch"`
 	Studies  []store.Study        `json:"studies"`
 	Progress []store.CardProgress `json:"progress"`
+	Resets   []store.ScopeReset   `json:"resets"`
 	Stats    *store.UserStats     `json:"stats"`
 }
 
@@ -181,7 +182,7 @@ func TestSyncAcrossDevices(t *testing.T) {
 
 	pushA := h.do(http.MethodPost, "/sync", deviceA, map[string]any{
 		"since":   0,
-		"studies": []map[string]any{{"studyId": "abcdefgh", "title": "Sicilian", "color": "white"}},
+		"studies": []map[string]any{{"studyId": "abcdefgh", "title": "Sicilian"}},
 		"progress": []map[string]any{
 			{"cardKey": "c1", "dueAt": 5000, "interval": 2, "reviews": 2, "lapses": 0, "reviewedAt": 1000},
 		},
@@ -192,7 +193,7 @@ func TestSyncAcrossDevices(t *testing.T) {
 	snapA := decodeBody[syncResponse](t, pushA)
 
 	// Device B starts empty and pulls the full state.
-	pullB := decodeBody[syncResponse](t, h.do(http.MethodGet, "/sync?since=0", deviceB, nil))
+	pullB := decodeBody[syncResponse](t, h.do(http.MethodPost, "/sync", deviceB, map[string]any{"since": 0}))
 	if len(pullB.Studies) != 1 || len(pullB.Progress) != 1 || pullB.Seq != snapA.Seq {
 		t.Fatalf("B full pull = %+v", pullB)
 	}
@@ -202,7 +203,7 @@ func TestSyncAcrossDevices(t *testing.T) {
 	pushB := h.do(http.MethodPost, "/sync", deviceB, map[string]any{
 		"since": pullB.Seq,
 		"studies": []map[string]any{
-			{"studyId": "12345678", "title": "French", "color": "black"},
+			{"studyId": "12345678", "title": "French"},
 		},
 		"progress": []map[string]any{
 			{"cardKey": "c1", "dueAt": 9000, "interval": 4, "reviews": 3, "lapses": 0, "reviewedAt": 2000},
@@ -214,7 +215,7 @@ func TestSyncAcrossDevices(t *testing.T) {
 	snapB := decodeBody[syncResponse](t, pushB)
 
 	// Device A pulls only its delta and gets B's updates, not its own old rows.
-	pullA := decodeBody[syncResponse](t, h.do(http.MethodGet, "/sync?since="+itoa(snapA.Seq), deviceA, nil))
+	pullA := decodeBody[syncResponse](t, h.do(http.MethodPost, "/sync", deviceA, map[string]any{"since": snapA.Seq}))
 	if len(pullA.Studies) != 1 || pullA.Studies[0].StudyID != "12345678" {
 		t.Errorf("A delta studies = %+v", pullA.Studies)
 	}
@@ -227,18 +228,13 @@ func TestSyncAcrossDevices(t *testing.T) {
 
 	// Removing a study propagates as a tombstone and never leaks to another user.
 	if r := h.do(http.MethodPost, "/sync", deviceA, map[string]any{
-		"studies": []map[string]any{{"studyId": "12345678", "title": "French", "color": "black", "deleted": true}},
+		"studies": []map[string]any{{"studyId": "12345678", "title": "French", "deleted": true}},
 	}); r.Code != http.StatusOK {
 		t.Fatalf("tombstone push = %d", r.Code)
 	}
-	otherUser := signIn(t, h, "alice-token")
-	if r := h.do(http.MethodGet, "/sync?since=bad", otherUser, nil); r.Code != http.StatusBadRequest {
-		t.Errorf("bad since = %d, want 400", r.Code)
+	if r := h.do(http.MethodGet, "/sync?since=0", deviceB, nil); r.Code != http.StatusNotFound {
+		t.Errorf("legacy GET /sync = %d, want 404", r.Code)
 	}
-}
-
-func itoa(n int64) string {
-	return strconv.FormatInt(n, 10)
 }
 
 func TestValidationCORSAndRateLimit(t *testing.T) {
@@ -249,8 +245,10 @@ func TestValidationCORSAndRateLimit(t *testing.T) {
 		"unknown field":    `{"since":0,"bogus":1}`,
 		"trailing":         `{"since":0}{"since":0}`,
 		"negative since":   map[string]any{"since": -1},
-		"bad study id":     map[string]any{"studies": []map[string]any{{"studyId": "bad id!", "color": "white"}}},
+		"bad study id":     map[string]any{"studies": []map[string]any{{"studyId": "bad id!"}}},
 		"bad color":        map[string]any{"studies": []map[string]any{{"studyId": "abcdefgh", "color": "purple"}}},
+		"legacy chapter":   map[string]any{"studies": []map[string]any{{"studyId": "abcdefgh", "chapterId": "c1"}}},
+		"bad reset prefix": map[string]any{"resets": []map[string]any{{"prefix": "bad prefix", "resetAt": 1}}},
 		"negative reviews": map[string]any{"progress": []map[string]any{{"cardKey": "x", "reviews": -1}}},
 	} {
 		if r := h.do(http.MethodPost, "/sync", token, body); r.Code != http.StatusBadRequest {
@@ -260,7 +258,7 @@ func TestValidationCORSAndRateLimit(t *testing.T) {
 
 	bigStudies := make([]map[string]any, maxStudiesBatch+1)
 	for i := range bigStudies {
-		bigStudies[i] = map[string]any{"studyId": "abcdefgh", "color": "white"}
+		bigStudies[i] = map[string]any{"studyId": "abcdefgh"}
 	}
 	if r := h.do(http.MethodPost, "/sync", token, map[string]any{"studies": bigStudies}); r.Code != http.StatusBadRequest {
 		t.Errorf("oversized study batch = %d, want 400", r.Code)

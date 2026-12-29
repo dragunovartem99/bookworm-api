@@ -12,6 +12,7 @@ type SyncInput struct {
 	Since    int64
 	Studies  []Study
 	Progress []CardProgress
+	Resets   []ScopeReset
 	Stats    *UserStats
 }
 
@@ -20,11 +21,11 @@ type Snapshot struct {
 	Epoch    string         `json:"epoch"`
 	Studies  []Study        `json:"studies"`
 	Progress []CardProgress `json:"progress"`
+	Resets   []ScopeReset   `json:"resets"`
 	Stats    *UserStats     `json:"stats,omitempty"`
 }
 
-// Changes returns every row changed after cursor since, plus the user's
-// current high-water mark. An empty Since (0) returns the full state.
+// Changes returns rows changed after since and all current scope resets.
 func (s *Store) Changes(ctx context.Context, userID string, since int64) (Snapshot, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -40,14 +41,11 @@ func (s *Store) Changes(ctx context.Context, userID string, since int64) (Snapsh
 	if err := tx.Commit(); err != nil {
 		return Snapshot{}, err
 	}
-
 	return snapshot, nil
 }
 
-// Sync applies one batch of client changes and returns all changes (both this
-// batch's winning rows and anything other devices wrote since input.Since).
-// Every pushed study/card key is represented in the response, so losing writes
-// immediately receive the server's winning value. Empty batches do not advance seq.
+// Sync ensures the user row exists, applies one batch and returns changes since
+// input.Since plus server winners for losing pushes and all current scope resets.
 func (s *Store) Sync(ctx context.Context, userID string, input SyncInput) (Snapshot, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -55,7 +53,18 @@ func (s *Store) Sync(ctx context.Context, userID string, input SyncInput) (Snaps
 	}
 	defer tx.Rollback()
 
-	if len(input.Studies) == 0 && len(input.Progress) == 0 && input.Stats == nil {
+	nowMs := time.Now().UnixMilli()
+	// Stateless HMAC sessions survive a recreated SQLite file. Recreate only the
+	// missing user row (never touching token_enc) before reading or bumping seq.
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO users (lichess_id, username, seq, created_at)
+VALUES (?, ?, 0, ?)
+ON CONFLICT (lichess_id) DO NOTHING
+`, userID, userID, nowMs); err != nil {
+		return Snapshot{}, fmt.Errorf("ensure user: %w", err)
+	}
+
+	if len(input.Studies) == 0 && len(input.Progress) == 0 && len(input.Resets) == 0 && input.Stats == nil {
 		var seq int64
 		if err := tx.QueryRowContext(ctx, `SELECT seq FROM users WHERE lichess_id = ?`, userID).Scan(&seq); err != nil {
 			return Snapshot{}, fmt.Errorf("read seq: %w", err)
@@ -78,14 +87,16 @@ func (s *Store) Sync(ctx context.Context, userID string, input SyncInput) (Snaps
 		return Snapshot{}, fmt.Errorf("advance seq: %w", err)
 	}
 
-	nowMs := time.Now().UnixMilli()
 	losingStudyIDs := make([]string, 0)
 	for _, study := range input.Studies {
 		if study.UpdatedAt == 0 {
 			study.UpdatedAt = nowMs
 		}
+		if study.Color == "" {
+			study.Color = "white"
+		}
 		result, err := tx.StmtContext(ctx, s.upsertStudy).ExecContext(ctx,
-			userID, study.StudyID, study.Title, study.Color, study.ChapterID, study.Deleted, study.UpdatedAt, batchSeq)
+			userID, study.StudyID, study.Title, study.Color, study.Deleted, study.UpdatedAt, batchSeq)
 		if err != nil {
 			return Snapshot{}, fmt.Errorf("upsert study %s: %w", study.StudyID, err)
 		}
@@ -98,8 +109,6 @@ func (s *Store) Sync(ctx context.Context, userID string, input SyncInput) (Snaps
 			continue
 		}
 		if study.Deleted {
-			// Bump reviewed_at to at least the deletion timestamp so concurrent
-			// non-deleted card writes with older timestamps cannot revive them.
 			prefix := study.StudyID + ":"
 			if _, err := tx.ExecContext(ctx, `
 UPDATE card_progress SET deleted = 1, reviewed_at = MAX(reviewed_at, ?), seq = ?
@@ -110,8 +119,42 @@ WHERE lichess_id = ? AND substr(card_key, 1, ?) = ? AND deleted = 0
 		}
 	}
 
+	for _, reset := range input.Resets {
+		result, err := tx.ExecContext(ctx, upsertResetSQL, userID, reset.Prefix, reset.ResetAt)
+		if err != nil {
+			return Snapshot{}, fmt.Errorf("upsert reset %s: %w", reset.Prefix, err)
+		}
+		won, err := result.RowsAffected()
+		if err != nil {
+			return Snapshot{}, err
+		}
+		if won == 0 {
+			continue
+		}
+		// Tombstone existing older cards with the new seq so delta readers receive them.
+		if _, err := tx.ExecContext(ctx, `
+UPDATE card_progress SET deleted = 1, reviewed_at = ?, seq = ?
+WHERE lichess_id = ? AND substr(card_key, 1, ?) = ? AND deleted = 0 AND reviewed_at <= ?
+`, reset.ResetAt, batchSeq, userID, len(reset.Prefix), reset.Prefix, reset.ResetAt); err != nil {
+			return Snapshot{}, fmt.Errorf("apply reset %s: %w", reset.Prefix, err)
+		}
+	}
+
+	resets, err := readResets(ctx, tx, userID)
+	if err != nil {
+		return Snapshot{}, err
+	}
+
 	losingCardKeys := make([]string, 0)
 	for _, card := range input.Progress {
+		// An offline review older than a scope reset loses to that reset, even when
+		// the server has never seen this card before. Post-reset reviews stay active.
+		if !card.Deleted {
+			if resetAt, ok := coveringReset(resets, card.CardKey); ok && resetAt >= card.ReviewedAt {
+				card.Deleted = true
+				card.ReviewedAt = resetAt
+			}
+		}
 		result, err := tx.StmtContext(ctx, s.upsertProgress).ExecContext(ctx,
 			userID, card.CardKey, card.DueAt, card.Interval, card.Reviews, card.Lapses, card.ReviewedAt, card.Deleted, batchSeq)
 		if err != nil {
@@ -147,16 +190,24 @@ WHERE lichess_id = ? AND substr(card_key, 1, ?) = ? AND deleted = 0
 	if err := appendLosingProgress(ctx, tx, userID, losingCardKeys, &snapshot); err != nil {
 		return Snapshot{}, err
 	}
-
 	if err := tx.Commit(); err != nil {
 		return Snapshot{}, err
 	}
-
 	return snapshot, nil
 }
 
-// statsSince 0 includes the current stats row even when unchanged, so POST
-// responses always hand back the winning stats after a losing push.
+func coveringReset(resets []ScopeReset, cardKey string) (int64, bool) {
+	var maxReset int64
+	found := false
+	for _, reset := range resets {
+		if strings.HasPrefix(cardKey, reset.Prefix) && (!found || reset.ResetAt > maxReset) {
+			maxReset = reset.ResetAt
+			found = true
+		}
+	}
+	return maxReset, found
+}
+
 func readSnapshot(ctx context.Context, tx *sql.Tx, userID string, since, statsSince int64) (Snapshot, error) {
 	var seq int64
 	if err := tx.QueryRowContext(ctx, `SELECT seq FROM users WHERE lichess_id = ?`, userID).Scan(&seq); err != nil {
@@ -171,12 +222,16 @@ func readSnapshot(ctx context.Context, tx *sql.Tx, userID string, since, statsSi
 	if err != nil {
 		return Snapshot{}, err
 	}
+	resets, err := readResets(ctx, tx, userID)
+	if err != nil {
+		return Snapshot{}, err
+	}
 	stats, err := readStats(ctx, tx, userID, statsSince)
 	if err != nil {
 		return Snapshot{}, err
 	}
 
-	return Snapshot{Seq: seq, Studies: studies, Progress: progress, Stats: stats}, nil
+	return Snapshot{Seq: seq, Studies: studies, Progress: progress, Resets: resets, Stats: stats}, nil
 }
 
 func readStats(ctx context.Context, tx *sql.Tx, userID string, since int64) (*UserStats, error) {
@@ -197,7 +252,7 @@ WHERE lichess_id = ? AND seq > ?
 
 func readStudies(ctx context.Context, tx *sql.Tx, userID string, since int64) ([]Study, error) {
 	rows, err := tx.QueryContext(ctx, `
-SELECT study_id, title, color, chapter_id, deleted, updated_at
+SELECT study_id, title, color, deleted, updated_at
 FROM user_studies
 WHERE lichess_id = ? AND seq > ?
 ORDER BY seq, study_id
@@ -218,13 +273,33 @@ ORDER BY seq, study_id
 	return studies, rows.Err()
 }
 
+func readResets(ctx context.Context, tx *sql.Tx, userID string) ([]ScopeReset, error) {
+	rows, err := tx.QueryContext(ctx, `
+SELECT scope_prefix, reset_at FROM scope_resets WHERE lichess_id = ? ORDER BY scope_prefix
+`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	resets := make([]ScopeReset, 0)
+	for rows.Next() {
+		var reset ScopeReset
+		if err := rows.Scan(&reset.Prefix, &reset.ResetAt); err != nil {
+			return nil, err
+		}
+		resets = append(resets, reset)
+	}
+	return resets, rows.Err()
+}
+
 type rowScanner interface {
 	Scan(dest ...any) error
 }
 
 func scanStudy(row rowScanner) (Study, error) {
 	var study Study
-	err := row.Scan(&study.StudyID, &study.Title, &study.Color, &study.ChapterID, &study.Deleted, &study.UpdatedAt)
+	err := row.Scan(&study.StudyID, &study.Title, &study.Color, &study.Deleted, &study.UpdatedAt)
 	return study, err
 }
 
@@ -242,7 +317,7 @@ func appendLosingStudies(ctx context.Context, tx *sql.Tx, userID string, ids []s
 			args = append(args, id)
 		}
 		rows, err := tx.QueryContext(ctx,
-			`SELECT study_id, title, color, chapter_id, deleted, updated_at FROM user_studies WHERE lichess_id = ? AND study_id IN (`+placeholders+`)`, args...)
+			`SELECT study_id, title, color, deleted, updated_at FROM user_studies WHERE lichess_id = ? AND study_id IN (`+placeholders+`)`, args...)
 		if err != nil {
 			return err
 		}

@@ -2,7 +2,7 @@ package api
 
 import (
 	"net/http"
-	"strconv"
+	"strings"
 
 	"github.com/dragunovartem99/bookworm-api/internal/store"
 )
@@ -11,27 +11,8 @@ type syncRequest struct {
 	Since    int64                `json:"since"`
 	Studies  []store.Study        `json:"studies"`
 	Progress []store.CardProgress `json:"progress"`
+	Resets   []store.ScopeReset   `json:"resets"`
 	Stats    *store.UserStats     `json:"stats,omitempty"`
-}
-
-func (s *server) getSync(w http.ResponseWriter, r *http.Request) {
-	since := int64(0)
-	if raw := r.URL.Query().Get("since"); raw != "" {
-		parsed, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || parsed < 0 {
-			s.fail(w, r, badRequest("since must be a non-negative integer"))
-			return
-		}
-		since = parsed
-	}
-
-	snapshot, err := s.store.Changes(r.Context(), identity(r).ID, since)
-	if err != nil {
-		s.fail(w, r, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, snapshot)
 }
 
 func (s *server) postSync(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +30,7 @@ func (s *server) postSync(w http.ResponseWriter, r *http.Request) {
 		Since:    body.Since,
 		Studies:  body.Studies,
 		Progress: body.Progress,
+		Resets:   body.Resets,
 		Stats:    body.Stats,
 	})
 	if err != nil {
@@ -69,6 +51,9 @@ func validateSync(body *syncRequest) error {
 	if len(body.Progress) > maxProgressBatch {
 		return badRequest("at most 20000 progress cards per sync request")
 	}
+	if len(body.Resets) > maxResetBatch {
+		return badRequest("at most 1000 scope resets per sync request")
+	}
 
 	for i := range body.Studies {
 		study := &body.Studies[i]
@@ -86,6 +71,12 @@ func validateSync(body *syncRequest) error {
 		}
 		if study.Color != "white" && study.Color != "black" {
 			return badRequest("study color must be white or black")
+		}
+	}
+
+	for _, reset := range body.Resets {
+		if !validResetPrefix(reset.Prefix) || reset.ResetAt < 0 || reset.ResetAt > maxEpochMillis {
+			return badRequest("reset prefix must be studyId: or studyId:chapterId: and resetAt a non-negative timestamp")
 		}
 	}
 
@@ -130,6 +121,22 @@ func validDayKey(day string) bool {
 			continue
 		}
 		if day[i] < '0' || day[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validResetPrefix(prefix string) bool {
+	if !strings.HasSuffix(prefix, ":") || len(prefix) > 130 {
+		return false
+	}
+	parts := strings.Split(prefix[:len(prefix)-1], ":")
+	if len(parts) < 1 || len(parts) > 2 {
+		return false
+	}
+	for _, part := range parts {
+		if !validStudyID(part) {
 			return false
 		}
 	}

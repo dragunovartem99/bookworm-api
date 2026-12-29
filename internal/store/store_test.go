@@ -56,7 +56,7 @@ func TestSyncDeltaAndLastWriteWins(t *testing.T) {
 
 	first, err := s.Sync(ctx, "alice", SyncInput{
 		Since:   0,
-		Studies: []Study{{StudyID: "abcdefgh", Title: "Sicilian", Color: "white"}},
+		Studies: []Study{{StudyID: "abcdefgh", Title: "Sicilian"}},
 		Progress: []CardProgress{
 			{CardKey: "c1", DueAt: 1000, Interval: 1, Reviews: 1, ReviewedAt: 200},
 			{CardKey: "c2", DueAt: 2000, Interval: 2, Reviews: 2, ReviewedAt: 200},
@@ -103,7 +103,7 @@ func TestSyncDeltaAndLastWriteWins(t *testing.T) {
 
 	// Bob sees none of Alice's cards and his own sequence starts at 1.
 	bob, err := s.Sync(ctx, "bob", SyncInput{Since: 0, Studies: []Study{{
-		StudyID: "12345678", Title: "Ruy", Color: "black",
+		StudyID: "12345678", Title: "Ruy",
 	}}})
 	if err != nil || bob.Seq != 1 || len(bob.Progress) != 0 || len(bob.Studies) != 1 {
 		t.Fatalf("user isolation failed: %+v, %v", bob, err)
@@ -129,7 +129,7 @@ func TestStudyDeletionBumpsCardTombstoneTimestamps(t *testing.T) {
 	createUser(t, s, "alice", "tok")
 
 	_, err := s.Sync(ctx, "alice", SyncInput{
-		Studies: []Study{{StudyID: "abcdefgh", Title: "Sicilian", Color: "white", UpdatedAt: 1000}},
+		Studies: []Study{{StudyID: "abcdefgh", Title: "Sicilian", UpdatedAt: 1000}},
 		Progress: []CardProgress{
 			{CardKey: "abcdefgh:c1:white:e2e4", DueAt: 5000, ReviewedAt: 2000},
 		},

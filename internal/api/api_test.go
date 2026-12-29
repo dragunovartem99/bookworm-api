@@ -242,18 +242,28 @@ func TestValidationCORSAndRateLimit(t *testing.T) {
 	token := signIn(t, h, "alice-token")
 
 	for name, body := range map[string]any{
-		"unknown field":    `{"since":0,"bogus":1}`,
 		"trailing":         `{"since":0}{"since":0}`,
 		"negative since":   map[string]any{"since": -1},
 		"bad study id":     map[string]any{"studies": []map[string]any{{"studyId": "bad id!"}}},
 		"bad color":        map[string]any{"studies": []map[string]any{{"studyId": "abcdefgh", "color": "purple"}}},
-		"legacy chapter":   map[string]any{"studies": []map[string]any{{"studyId": "abcdefgh", "chapterId": "c1"}}},
 		"bad reset prefix": map[string]any{"resets": []map[string]any{{"prefix": "bad prefix", "resetAt": 1}}},
 		"negative reviews": map[string]any{"progress": []map[string]any{{"cardKey": "x", "reviews": -1}}},
 	} {
 		if r := h.do(http.MethodPost, "/sync", token, body); r.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400", name, r.Code)
 		}
+	}
+
+	// Additive or legacy unknown fields are ignored instead of failing with 400.
+	withUnknown := h.do(http.MethodPost, "/sync", token, map[string]any{
+		"since": 0,
+		"bogus": 1,
+		"studies": []map[string]any{{
+			"studyId": "abcdefgh", "title": "Sicilian", "chapterId": "c1", "futureField": true,
+		}},
+	})
+	if withUnknown.Code != http.StatusOK {
+		t.Errorf("unknown fields rejected: %d %s", withUnknown.Code, withUnknown.Body.String())
 	}
 
 	bigStudies := make([]map[string]any, maxStudiesBatch+1)

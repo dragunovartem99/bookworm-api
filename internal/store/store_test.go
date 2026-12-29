@@ -89,7 +89,7 @@ func TestSyncDeltaAndLastWriteWins(t *testing.T) {
 		t.Fatalf("expected winning c1 echo and updated c2 in response, got %+v", updated.Progress)
 	}
 
-	full, err := s.Changes(ctx, "alice", 0)
+	full, err := s.Sync(ctx, "alice", SyncInput{Since: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestSyncDeltaAndLastWriteWins(t *testing.T) {
 		t.Fatalf("tombstone delta = %+v, %v", del, err)
 	}
 
-	onlyNew, err := s.Changes(ctx, "alice", full.Seq)
+	onlyNew, err := s.Sync(ctx, "alice", SyncInput{Since: full.Seq})
 	if err != nil || len(onlyNew.Studies) != 1 || onlyNew.Studies[0].StudyID != "abcdefgh" {
 		t.Fatalf("delta since full.Seq = %+v, %v", onlyNew, err)
 	}
@@ -155,11 +155,12 @@ func TestStudyDeletionBumpsCardTombstoneTimestamps(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	full, err := s.Changes(ctx, "alice", 0)
+	full, err := s.Sync(ctx, "alice", SyncInput{Since: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(full.Progress) != 1 || !full.Progress[0].Deleted || full.Progress[0].ReviewedAt != 5000 {
+	// Pre-reset tombstones and rows are filtered by the study's reset watermark.
+	if len(full.Progress) != 0 {
 		t.Fatalf("stale card write revived deleted study progress: %+v", full.Progress)
 	}
 }
@@ -191,7 +192,7 @@ func TestConcurrentSync(t *testing.T) {
 		}
 	}
 
-	snap, err := s.Changes(ctx, "alice", 0)
+	snap, err := s.Sync(ctx, "alice", SyncInput{Since: 0})
 	if err != nil || len(snap.Progress) != 20 || snap.Seq != 20 {
 		t.Fatalf("final snapshot len=%d seq=%d err=%v", len(snap.Progress), snap.Seq, err)
 	}

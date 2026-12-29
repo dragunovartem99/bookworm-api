@@ -17,6 +17,7 @@ func TestScopeResetsBeatOfflineOlderCardsAndKeepNewerReviews(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Watermark only: no mass card tombstones, no seq bump, pre-reset card hidden.
 	resetSnap, err := s.Sync(ctx, "alice", SyncInput{
 		Since:  seed.Seq,
 		Resets: []ScopeReset{{Prefix: "s:c1:", ResetAt: 200}},
@@ -24,13 +25,12 @@ func TestScopeResetsBeatOfflineOlderCardsAndKeepNewerReviews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(resetSnap.Progress) != 1 || !resetSnap.Progress[0].Deleted || resetSnap.Progress[0].ReviewedAt != 200 {
-		t.Fatalf("existing card not tombstoned by scope reset: %+v", resetSnap.Progress)
+	if len(resetSnap.Progress) != 0 || resetSnap.Seq != seed.Seq || len(resetSnap.Resets) != 1 {
+		t.Fatalf("unexpected reset snapshot: %+v", resetSnap)
 	}
 
-	// Offline device pushes two reviews created before reset: one key never seen by
-	// the server and one already tombstoned. Both must stay deleted. A review after
-	// reset must remain active.
+	// Offline device pushes two reviews created before reset (one never seen by
+	// the server, one already on server) and one review after reset.
 	res, err := s.Sync(ctx, "alice", SyncInput{
 		Since: resetSnap.Seq,
 		Progress: []CardProgress{
@@ -42,18 +42,14 @@ func TestScopeResetsBeatOfflineOlderCardsAndKeepNewerReviews(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	byKey := map[string]CardProgress{}
-	for _, card := range res.Progress {
-		byKey[card.CardKey] = card
+	if len(res.Progress) != 1 || res.Progress[0].CardKey != "s:c1:white:g1f3" || res.Progress[0].Deleted {
+		t.Fatalf("expected only post-reset review active, got %+v", res.Progress)
 	}
-	if c := byKey["s:c1:white:e7e5"]; !c.Deleted || c.ReviewedAt != 200 {
-		t.Fatalf("unsynced pre-reset card revived: %+v", c)
-	}
-	if c := byKey["s:c1:white:e2e4"]; !c.Deleted {
-		t.Fatalf("older write revived tombstone: %+v", c)
-	}
-	if c := byKey["s:c1:white:g1f3"]; c.Deleted || c.ReviewedAt != 300 {
-		t.Fatalf("post-reset review rejected: %+v", c)
+
+	// Fresh full pull must not see pre-reset rows at all.
+	full, err := s.Sync(ctx, "alice", SyncInput{Since: 0})
+	if err != nil || len(full.Progress) != 1 || full.Progress[0].CardKey != "s:c1:white:g1f3" {
+		t.Fatalf("full pull after reset = %+v err=%v", full, err)
 	}
 
 	// Stale scope reset loses and receives the winning watermark back.
@@ -65,13 +61,53 @@ func TestScopeResetsBeatOfflineOlderCardsAndKeepNewerReviews(t *testing.T) {
 	}
 }
 
+func TestStudyDeletionWatermarkRejectsNeverSeenOfflineCards(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	createUser(t, s, "alice", "tok")
+
+	if _, err := s.Sync(ctx, "alice", SyncInput{
+		Studies: []Study{{StudyID: "abcdefgh", Title: "Sicilian", UpdatedAt: 1000}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	del, err := s.Sync(ctx, "alice", SyncInput{
+		Studies: []Study{{StudyID: "abcdefgh", Deleted: true, UpdatedAt: 2000}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range del.Resets {
+		if r.Prefix == "abcdefgh:" && r.ResetAt == 2000 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("study deletion did not write scope watermark: %+v", del.Resets)
+	}
+
+	// Offline branch card the server never saw before cannot revive after re-import.
+	if _, err := s.Sync(ctx, "alice", SyncInput{
+		Studies:  []Study{{StudyID: "abcdefgh", Title: "Sicilian", Deleted: false, UpdatedAt: 3000}},
+		Progress: []CardProgress{{CardKey: "abcdefgh:c9:white:a2a4", DueAt: 4000, ReviewedAt: 1500}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	full, err := s.Sync(ctx, "alice", SyncInput{Since: 0})
+	if err != nil || len(full.Progress) != 0 {
+		t.Fatalf("pre-deletion offline card revived: %+v err=%v", full, err)
+	}
+}
+
 func TestEnsureUserOnSyncPreservesExistingToken(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	createUser(t, s, "alice", "encrypted-token")
 
 	if _, err := s.Sync(ctx, "alice", SyncInput{
-		Stats: &UserStats{TotalPoints: 10, StreakDays: 1, LastDay: "2026-12-29", UpdatedAt: 100},
+		Username: "Alice",
+		Stats:    &UserStats{TotalPoints: 10, StreakDays: 1, LastDay: "2026-12-29", UpdatedAt: 100},
 	}); err != nil {
 		t.Fatal(err)
 	}

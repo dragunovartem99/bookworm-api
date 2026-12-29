@@ -13,16 +13,17 @@ In one SQLite file (`modernc.org/sqlite`, pure Go, no CGO):
   derived from `SESSION_SECRET`), and a per-user monotonic sync counter `seq`.
 - `user_studies`: study id, title, `color` (`white` or `black` training orientation for that study), a
   `deleted` tombstone flag, `updatedAt` (client LWW timestamp) and `seq`. No PGNs, no move trees.
-  (`chapter_id` remains as a physical defaulted column in SQLite but is not part of the protocol.)
 - `card_progress`: `cardKey` → `dueAt`, `interval`, `reviews`, `lapses`, `reviewedAt` (Unix milliseconds
-  for times), `deleted` (tombstone flag) and `seq`. Only reviewed or tombstoned cards exist.
+  for times), `deleted` (tombstone flag for pruned PGN branches) and `seq`. Only reviewed or tombstoned
+  cards exist; rows covered by a `scope_resets` watermark are never served to clients.
 - `scope_resets`: `(lichess_id, scope_prefix)` → `resetAt` watermark for chapter (`studyId:chapterId:`)
-  or study (`studyId:`) progress resets. Added by migration v4 (`user_version = 4`).
+  or study (`studyId:`) progress resets. Study deletion also writes a `studyId:` watermark.
 - `user_stats`: optional one row per user with gamification counters — `totalPoints`, `streakDays`, `lastDay`
-  and `updatedAt` (last writer wins by `updatedAt`), plus `seq`. Synced through the `stats` field of `/sync`.
+  and `updatedAt` (last writer wins by `updatedAt`). Synced through the `stats` field of `/sync`.
 
-Schema changes are applied through versioned migrations (`PRAGMA user_version`); never edit `schemaV1`
-retroactively, only append a new migration slice.
+The schema is created directly from the idempotent `schemaV1` in `internal/store/schema.go` (no migration
+chain). Protocol and schema evolution should stay additive: new optional JSON fields and new nullable or
+defaulted columns, never renames or removals that break existing clients.
 
 Signing in does not require a password or an allow-list: any Lichess account can sign in and sees only its
 own rows. Sessions are stateless HMAC-SHA256 tokens (`SESSION_SECRET`), valid for 90 days, so no session
@@ -62,27 +63,29 @@ Contract in [`openapi.yaml`](openapi.yaml). Every failure answers with `{ "error
 
 - **Per-card last-write-wins by `reviewedAt`**: `ON CONFLICT ... DO UPDATE ... WHERE excluded.reviewed_at >=
   card_progress.reviewed_at` runs inside a single `BEGIN IMMEDIATE` transaction. `deleted: true` rows are
-  tombstones (`reviewedAt` = deletion timestamp). Deleting a study also marks its existing active progress
-  rows as tombstones with `reviewed_at >= study.updatedAt`. Study tombstones travel in deltas and full pulls
-  (`since: 0`) so clients remove deleted studies.
-- **Scope reset watermarks**: `resets` upserts `{prefix, resetAt}` into `scope_resets` (LWW by `resetAt`),
-  tombstones existing active cards under `prefix` with `reviewed_at <= resetAt` (stamping the current batch
-  `seq` so delta readers receive them), and converts any incoming non-deleted card with `reviewedAt <= resetAt`
-  under `prefix` into a tombstone at `resetAt`. This applies even to cards the server has never stored, so
-  offline pre-reset reviews cannot resurrect progress. Reviews with `reviewedAt > resetAt` remain active.
-  Every `/sync` response includes the full current `resets` list (small per-user set of watermarks).
+  tombstones (`reviewedAt` = deletion timestamp, used for pruned PGN branches). Deleting a study marks its
+  existing active progress rows as tombstones and writes a `studyId:` reset watermark at `study.updatedAt`.
+  Study tombstones travel in deltas and full pulls (`since: 0`) so clients remove deleted studies.
+- **Scope reset watermarks (no tombstone fan-out)**: `resets` upserts `{prefix, resetAt}` into `scope_resets`
+  (LWW by `resetAt`). Cards (existing or incoming) under `prefix` with `reviewedAt <= resetAt` are treated
+  as covered by the reset: incoming covered cards are not written, and stored covered rows are filtered out
+  of sync responses. This applies even to cards the server has never stored, so offline pre-reset reviews
+  cannot resurrect progress. Reviews with `reviewedAt > resetAt` remain active. Every `/sync` response
+  includes the full current `resets` list (small per-user set of watermarks).
 - **Study list last writer wins by `updatedAt`**, including `deleted: true` tombstones (`updatedAt: 0` gets
   server current time, `color` omitted defaults to `white`, other values must be `white` or `black`).
   Studies carry `{studyId, title, color, deleted, updatedAt}` — title and training orientation share the
-  `updatedAt` LWW timestamp. Legacy `chapterId` and other unknown JSON fields are rejected by strict decoding.
-- **Stats last writer wins by `updatedAt`**: `/sync` responses include current `stats` whenever a stats row
-  exists, so losing stats pushes also get the winning value back immediately.
-- **Every pushed key gets a winner back**: losing study/card writes keep their old `seq`, and the server
+  `updatedAt` LWW timestamp. Unknown JSON fields (including legacy `chapterId`) are ignored by decoding, so
+  adding optional fields never breaks older clients with HTTP 400.
+- **Stats last writer wins by `updatedAt`**: `/sync` responses always include current `stats` whenever a
+  stats row exists (no `seq` column on `user_stats`), so losing stats pushes get the winning value back immediately.
+- **Every losing pushed key gets a winner back**: losing study/card writes keep their old `seq`, and the server
   explicitly includes their current winning rows in the same response. The client acks outbox entries by
   its own local revision number, never by comparing mutable payload fields.
-- **Sequence cursor**: a non-empty `POST /sync` batch increments `users.seq` by one and stamps written rows
-  with the new batch `seq`. Empty batches do not advance `seq`. If a client sends a cursor ahead of the
-  server's (e.g. after a database restore), the read `since` is clamped with `min(since, seq)`.
+- **Sequence cursor**: a `POST /sync` batch containing `studies` or `progress` increments `users.seq` by one
+  and stamps written rows with the new batch `seq`. Pull-only, reset-only and stats-only batches do not
+  advance `seq`. If a client sends a cursor ahead of the server's (e.g. after a database restore), the read
+  `since` is clamped with `min(since, seq)` and the response `seq` rewinds the cursor.
 - **Stateless sessions and database epoch**: every `/sync` response carries `epoch`, a random ID stored in
   `app_meta`. At the start of `/sync` (in its transaction) a missing `users` row for an authenticated HMAC
   `userID` is recreated with `INSERT ... ON CONFLICT DO NOTHING` — never touching `token_enc`. After the
@@ -111,10 +114,10 @@ make run
 
 ## Deployment
 
-Current protocol is a clean cutover with **no compatibility with older frontend clients**:
-`GET /sync` is removed, legacy `chapterId` is rejected from study JSON and `resets` is part of every
-sync payload/response. Deploy `bookworm-api` first and the frontend immediately after, then reload all
-open browser tabs once; pre-cutover open tabs will get HTTP 400 until reloaded.
+Protocol changes are additive and backward-compatible: the API ignores unknown request fields and keeps
+serving older clients. Deploy `bookworm-api` first and the frontend after it. To reset server state from a
+clean slate, delete the SQLite database (and `-wal`/`-shm`) inside the `bookworm-api_bookworm-data` Docker
+volume and restart the container: the new `epoch` tells clients to re-seed the server from local IndexedDB.
 
 Pull requests run `make fmt-check`, `lint`, `vet` and `test` through [pipes](https://github.com/dragunovartem99/pipes)
 `ci-checks`. Pushes to `main` run the same checks first, then pipes `deploy-vps` (strategy `checkout`) builds a

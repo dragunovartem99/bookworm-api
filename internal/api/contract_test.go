@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// Verifies the shared FE/BE golden request against DisallowUnknownFields and
-// checks that stats and card tombstones round-trip over real HTTP handlers.
+// Verifies the shared FE/BE golden request shape and checks that stats and
+// card tombstones round-trip over real HTTP handlers.
 func TestSyncGoldenContract(t *testing.T) {
 	raw, err := os.ReadFile("testdata/sync-contract.json")
 	if err != nil {

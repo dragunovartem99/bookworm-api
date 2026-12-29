@@ -7,11 +7,11 @@ import (
 	"net/http"
 )
 
-// decodeJSON reads a size-capped JSON body and rejects unknown fields or
-// trailing data so typos in clients fail loudly instead of being ignored.
+// decodeJSON reads a size-capped JSON body and ignores unknown fields (so
+// additive protocol fields never break older clients) while rejecting
+// trailing data.
 func decodeJSON(w http.ResponseWriter, r *http.Request, limit int64, into any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
-	dec.DisallowUnknownFields()
 
 	if err := dec.Decode(into); err != nil {
 		var tooBig *http.MaxBytesError

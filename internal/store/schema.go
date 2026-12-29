@@ -54,6 +54,12 @@ var migrations = [][]string{
 		`ALTER TABLE user_studies ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE card_progress ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0`,
 	},
+	{
+		`CREATE TABLE IF NOT EXISTS app_meta (
+			key   TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		)`,
+	},
 }
 
 const upsertStudySQL = `

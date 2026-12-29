@@ -312,11 +312,17 @@ components:
             additionalProperties: false
         SyncResponse:
             type: object
-            required: [seq, studies, progress]
+            required: [seq, studies, progress, epoch]
             properties:
                 seq:
                     type: integer
                     format: int64
+                epoch:
+                    type: string
+                    description: >-
+                        Database generation identifier. Changes when the server database is
+                        deleted and recreated; clients must discard locally mirrored progress
+                        and stats when a previously seen epoch changes.
                 studies:
                     type: array
                     items:

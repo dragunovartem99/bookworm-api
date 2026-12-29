@@ -11,6 +11,7 @@ type syncRequest struct {
 	Since    int64                `json:"since"`
 	Studies  []store.Study        `json:"studies"`
 	Progress []store.CardProgress `json:"progress"`
+	Stats    *store.UserStats     `json:"stats,omitempty"`
 }
 
 func (s *server) getSync(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +49,7 @@ func (s *server) postSync(w http.ResponseWriter, r *http.Request) {
 		Since:    body.Since,
 		Studies:  body.Studies,
 		Progress: body.Progress,
+		Stats:    body.Stats,
 	})
 	if err != nil {
 		s.fail(w, r, err)
@@ -93,7 +95,39 @@ func validateSync(body *syncRequest) error {
 		}
 	}
 
+	if body.Stats != nil {
+		return validateStats(body.Stats)
+	}
+
 	return nil
+}
+
+func validateStats(stats *store.UserStats) error {
+	if stats.TotalPoints < 0 || stats.StreakDays < 0 || stats.UpdatedAt < 0 {
+		return badRequest("stats fields must be non-negative integers")
+	}
+	if !validDayKey(stats.LastDay) {
+		return badRequest("stats lastDay must be YYYY-MM-DD or empty")
+	}
+	return nil
+}
+
+func validDayKey(day string) bool {
+	if day == "" {
+		return true
+	}
+	if len(day) != 10 || day[4] != '-' || day[7] != '-' {
+		return false
+	}
+	for i := 0; i < len(day); i++ {
+		if i == 4 || i == 7 {
+			continue
+		}
+		if day[i] < '0' || day[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func validStudyID(id string) bool {

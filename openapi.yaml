@@ -143,7 +143,8 @@ paths:
             summary: Push changed rows and pull other devices' changes in one round trip
             description: >-
                 Upserts studies (last writer wins, including tombstones) and card progress
-                (per-card last writer wins by `reviewedAt`). Returns every row with sequence
+                (per-card last writer wins by `reviewedAt`) and optional user stats (last writer wins by
+                `updatedAt`). Returns every row with sequence
                 > `since`, which includes the server's winning value for any conflicting
                 card the client just sent. The returned `seq` is the cursor for the next call.
             requestBody:
@@ -290,6 +291,8 @@ components:
                     items:
                         $ref: "#/components/schemas/CardProgress"
                     default: []
+                stats:
+                    $ref: "#/components/schemas/UserStats"
             additionalProperties: false
         SyncResponse:
             type: object
@@ -306,6 +309,29 @@ components:
                     type: array
                     items:
                         $ref: "#/components/schemas/CardProgress"
+                stats:
+                    $ref: "#/components/schemas/UserStats"
+        UserStats:
+            type: object
+            required: [totalPoints, streakDays, lastDay, updatedAt]
+            properties:
+                totalPoints:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                streakDays:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                lastDay:
+                    type: string
+                    maxLength: 10
+                    description: Local calendar day YYYY-MM-DD of last correct answer, or empty string
+                updatedAt:
+                    type: integer
+                    format: int64
+                    minimum: 0
+            additionalProperties: false
     responses:
         Error:
             description: "Failure body with an error message"

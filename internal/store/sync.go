@@ -10,12 +10,14 @@ type SyncInput struct {
 	Since    int64
 	Studies  []Study
 	Progress []CardProgress
+	Stats    *UserStats
 }
 
 type Snapshot struct {
 	Seq      int64          `json:"seq"`
 	Studies  []Study        `json:"studies"`
 	Progress []CardProgress `json:"progress"`
+	Stats    *UserStats     `json:"stats,omitempty"`
 }
 
 // Changes returns every row changed after cursor since, plus the user's
@@ -71,6 +73,13 @@ func (s *Store) Sync(ctx context.Context, userID string, input SyncInput) (Snaps
 		}
 	}
 
+	if input.Stats != nil {
+		if _, err := tx.StmtContext(ctx, s.upsertStats).ExecContext(ctx,
+			userID, input.Stats.TotalPoints, input.Stats.StreakDays, input.Stats.LastDay, input.Stats.UpdatedAt, batchSeq); err != nil {
+			return Snapshot{}, fmt.Errorf("upsert stats: %w", err)
+		}
+	}
+
 	// Never ask for rows after the batch we just committed, even if the client
 	// sent a bogus future cursor (e.g. after a server database restore).
 	since := min(input.Since, batchSeq-1)
@@ -103,7 +112,29 @@ func readSnapshot(ctx context.Context, tx *sql.Tx, userID string, since int64) (
 		return Snapshot{}, err
 	}
 
-	return Snapshot{Seq: seq, Studies: studies, Progress: progress}, nil
+	stats, err := readStats(ctx, tx, userID, since)
+	if err != nil {
+		return Snapshot{}, err
+	}
+
+	return Snapshot{Seq: seq, Studies: studies, Progress: progress, Stats: stats}, nil
+}
+
+func readStats(ctx context.Context, tx *sql.Tx, userID string, since int64) (*UserStats, error) {
+	var stats UserStats
+	err := tx.QueryRowContext(ctx, `
+SELECT total_points, streak_days, last_day, updated_at
+FROM user_stats
+WHERE lichess_id = ? AND seq > ?
+`, userID, since).Scan(&stats.TotalPoints, &stats.StreakDays, &stats.LastDay, &stats.UpdatedAt)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read stats: %w", err)
+	}
+
+	return &stats, nil
 }
 
 func readStudies(ctx context.Context, tx *sql.Tx, userID string, since int64) ([]Study, error) {

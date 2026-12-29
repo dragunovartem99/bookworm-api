@@ -38,10 +38,18 @@ type CardProgress struct {
 	ReviewedAt int64  `json:"reviewedAt"`
 }
 
+type UserStats struct {
+	TotalPoints int64  `json:"totalPoints"`
+	StreakDays  int64  `json:"streakDays"`
+	LastDay     string `json:"lastDay"`
+	UpdatedAt   int64  `json:"updatedAt"`
+}
+
 type Store struct {
 	db             *sql.DB
 	upsertStudy    *sql.Stmt
 	upsertProgress *sql.Stmt
+	upsertStats    *sql.Stmt
 }
 
 // Open opens (or creates) the SQLite database and prepares its statements.
@@ -71,13 +79,21 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	upsertStats, err := db.Prepare(upsertStatsSQL)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
 
-	return &Store{db: db, upsertStudy: upsertStudy, upsertProgress: upsertProgress}, nil
+	return &Store{
+		db: db, upsertStudy: upsertStudy, upsertProgress: upsertProgress, upsertStats: upsertStats,
+	}, nil
 }
 
 func (s *Store) Close() error {
 	s.upsertStudy.Close()
 	s.upsertProgress.Close()
+	s.upsertStats.Close()
 	return s.db.Close()
 }
 

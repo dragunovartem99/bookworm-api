@@ -25,9 +25,13 @@ type Study struct {
 	StudyID   string `json:"studyId"`
 	Title     string `json:"title"`
 	Color     string `json:"color"`
-	ChapterID string `json:"chapterId"`
 	Deleted   bool   `json:"deleted"`
 	UpdatedAt int64  `json:"updatedAt"`
+}
+
+type ScopeReset struct {
+	Prefix  string `json:"prefix"`
+	ResetAt int64  `json:"resetAt"`
 }
 
 type CardProgress struct {

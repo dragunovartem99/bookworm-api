@@ -61,7 +61,7 @@ func TestSyncTombstonesStudyLWWStatsAndNoopCursor(t *testing.T) {
 	createUser(t, s, "alice", "tok")
 
 	created, err := s.Sync(ctx, "alice", SyncInput{
-		Studies: []Study{{StudyID: "abcdefgh", Title: "Old", Color: "white", UpdatedAt: 1000}},
+		Studies: []Study{{StudyID: "abcdefgh", Title: "Old", UpdatedAt: 1000}},
 		Progress: []CardProgress{
 			{CardKey: "abcdefgh:1:white:e2e4", DueAt: 5000, Interval: 1, ReviewedAt: 900},
 			{CardKey: "other:1:white:e2e4", DueAt: 5000, Interval: 1, ReviewedAt: 900},
@@ -73,7 +73,7 @@ func TestSyncTombstonesStudyLWWStatsAndNoopCursor(t *testing.T) {
 	}
 
 	staleStudy, err := s.Sync(ctx, "alice", SyncInput{
-		Studies: []Study{{StudyID: "abcdefgh", Title: "Stale", Color: "black", UpdatedAt: 500}},
+		Studies: []Study{{StudyID: "abcdefgh", Title: "Stale", UpdatedAt: 500}},
 	})
 	if err != nil || len(staleStudy.Studies) != 1 || staleStudy.Studies[0].Title != "Old" {
 		t.Fatalf("study LWW failed: %+v %v", staleStudy.Studies, err)
@@ -96,7 +96,7 @@ func TestSyncTombstonesStudyLWWStatsAndNoopCursor(t *testing.T) {
 	}
 
 	del, err := s.Sync(ctx, "alice", SyncInput{
-		Studies: []Study{{StudyID: "abcdefgh", Title: "Old", Color: "white", Deleted: true, UpdatedAt: 3000}},
+		Studies: []Study{{StudyID: "abcdefgh", Title: "Old", Deleted: true, UpdatedAt: 3000}},
 	})
 	if err != nil {
 		t.Fatal(err)

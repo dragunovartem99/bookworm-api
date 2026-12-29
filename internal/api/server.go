@@ -31,6 +31,7 @@ const (
 	maxSignInBytes   = 4 << 10
 	maxProgressBatch = 20_000
 	maxStudiesBatch  = 1_000
+	maxResetBatch    = 1_000
 )
 
 type server struct {
@@ -66,7 +67,6 @@ func NewServer(opts Options) http.Handler {
 	mux.Handle("GET /me", authed(http.HandlerFunc(s.me)))
 	mux.Handle("GET /auth/lichess/token", authed(http.HandlerFunc(s.getLichessToken)))
 	mux.Handle("DELETE /auth/lichess/token", authed(http.HandlerFunc(s.deleteLichessToken)))
-	mux.Handle("GET /sync", authed(http.HandlerFunc(s.getSync)))
 	mux.Handle("POST /sync", authed(syncLimit(http.HandlerFunc(s.postSync))))
 	mux.HandleFunc("/", s.notFound)
 

@@ -9,7 +9,7 @@ import (
 
 // ensureEpoch returns the database generation ID, creating it once per SQLite
 // file. Deleting and recreating the database file produces a new epoch, which
-// tells clients to drop local synced state instead of resurrecting it.
+// tells clients to re-seed the fresh server database from their local state.
 func ensureEpoch(db *sql.DB) (string, error) {
 	candidate := make([]byte, 16)
 	if _, err := rand.Read(candidate); err != nil {

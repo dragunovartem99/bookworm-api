@@ -60,19 +60,34 @@ var migrations = [][]string{
 			value TEXT NOT NULL
 		)`,
 	},
+	{
+		`CREATE TABLE IF NOT EXISTS scope_resets (
+			lichess_id   TEXT    NOT NULL REFERENCES users (lichess_id) ON DELETE CASCADE,
+			scope_prefix TEXT    NOT NULL,
+			reset_at     INTEGER NOT NULL,
+			PRIMARY KEY (lichess_id, scope_prefix)
+		)`,
+	},
 }
 
 const upsertStudySQL = `
-INSERT INTO user_studies (lichess_id, study_id, title, color, chapter_id, deleted, updated_at, seq)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO user_studies (lichess_id, study_id, title, color, deleted, updated_at, seq)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (lichess_id, study_id) DO UPDATE SET
 	title      = excluded.title,
 	color      = excluded.color,
-	chapter_id = excluded.chapter_id,
 	deleted    = excluded.deleted,
 	updated_at = excluded.updated_at,
 	seq        = excluded.seq
 WHERE excluded.updated_at >= user_studies.updated_at
+`
+
+const upsertResetSQL = `
+INSERT INTO scope_resets (lichess_id, scope_prefix, reset_at)
+VALUES (?, ?, ?)
+ON CONFLICT (lichess_id, scope_prefix) DO UPDATE SET
+	reset_at = excluded.reset_at
+WHERE excluded.reset_at >= scope_resets.reset_at
 `
 
 // Per-card last-write-wins by reviewed_at: a stale write leaves both the

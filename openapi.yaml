@@ -4,7 +4,7 @@ info:
     version: 0.1.0
     description: >-
         Sync backend for Bookworm. Stores only Lichess sign-in tokens (encrypted at rest),
-        the user's study list (ids, titles, preferences, tombstones) and per-card spaced
+        the user's study list (ids, titles, tombstones), scope reset watermarks and per-card spaced
         repetition state. Study PGNs and move trees are never stored here: clients fetch
         them from Lichess directly with the stored Lichess token.
 servers:
@@ -117,37 +117,19 @@ paths:
                 "401":
                     $ref: "#/components/responses/Error"
     /sync:
-        get:
-            summary: Pull changes since a sequence cursor
-            description: With `since=0` (or omitted) returns the user's full state.
-            parameters:
-                - name: since
-                  in: query
-                  schema:
-                      type: integer
-                      format: int64
-                      minimum: 0
-                      default: 0
-            responses:
-                "200":
-                    description: Rows with server sequence > since plus current seq
-                    content:
-                        application/json:
-                            schema:
-                                $ref: "#/components/schemas/SyncResponse"
-                "400":
-                    $ref: "#/components/responses/Error"
-                "401":
-                    $ref: "#/components/responses/Error"
         post:
             summary: Push changed rows and pull other devices' changes in one round trip
             description: >-
                 Upserts studies (last writer wins by `updatedAt`, including tombstones),
                 card progress (per-card last writer wins by `reviewedAt`, including
-                `deleted: true` reset tombstones) and user stats (last writer wins by
-                `stats.updatedAt`). Returns every row with sequence > `since`, the server's
-                winning value for every study/card pushed in the batch, and current `stats`
-                when present. Empty batches do not advance `seq`.
+                `deleted: true` tombstones for branch pruning), scope reset watermarks
+                (last writer wins by `resetAt` per prefix) and user stats (last writer
+                wins by `stats.updatedAt`). Active cards with `reviewedAt <= resetAt`
+                under a scope prefix lose to that reset. Returns every row with
+                sequence > `since`, server winners for losing pushes, all current
+                `resets` and current `stats` when present. Empty batches do not advance
+                `seq`. Missing user rows for valid stateless sessions are recreated
+                without touching their stored Lichess token.
             requestBody:
                 required: true
                 content:
@@ -166,7 +148,7 @@ paths:
                 "401":
                     $ref: "#/components/responses/Error"
                 "413":
-                    description: Body exceeds 4 MiB or batch limits exceeded
+                    description: Body exceeds 4 MiB
                     content:
                         application/json:
                             schema:
@@ -208,7 +190,8 @@ components:
                     $ref: "#/components/schemas/User"
         Study:
             type: object
-            required: [studyId, title, color, chapterId, deleted, updatedAt]
+            required: [studyId, title, color, deleted, updatedAt]
+            additionalProperties: false
             properties:
                 studyId:
                     type: string
@@ -219,8 +202,7 @@ components:
                 color:
                     type: string
                     enum: [white, black]
-                chapterId:
-                    type: string
+                    description: Training orientation for this study (LWW together with title by updatedAt)
                 deleted:
                     type: boolean
                     description: Tombstone so other devices remove the study locally
@@ -228,11 +210,12 @@ components:
                     type: integer
                     format: int64
                     minimum: 0
-                    description: Client modification timestamp (Unix ms); server last-write-wins key
+                    description: Client modification timestamp (Unix ms); server last-write-wins key (0 is replaced with server time)
         CardProgress:
             type: object
-            description: Times are Unix epoch milliseconds; interval is in days. Set deleted=true with reviewedAt as the deletion time to tombstone a card reset.
-            required: [cardKey, dueAt, interval, reviews, lapses, reviewedAt]
+            additionalProperties: false
+            description: Times are Unix epoch milliseconds; interval is in days. deleted=true marks a pruned-branch or reset tombstone using reviewedAt.
+            required: [cardKey, dueAt, interval, reviews, lapses, reviewedAt, deleted]
             properties:
                 cardKey:
                     type: string
@@ -257,38 +240,23 @@ components:
                 deleted:
                     type: boolean
                     default: false
-                    description: Tombstone for a reset/deleted card; reviewedAt is its deletion timestamp
-        StudyInput:
+                    description: Tombstone for a deleted card; reviewedAt is its deletion timestamp
+        ScopeReset:
             type: object
-            required: [studyId]
+            required: [prefix, resetAt]
+            additionalProperties: false
+            description: Reset watermark for all cards under `prefix` (`studyId:` or `studyId:chapterId:`). Active cards with `reviewedAt <= resetAt` are treated as deleted.
             properties:
-                studyId:
+                prefix:
                     type: string
-                    pattern: "^[A-Za-z0-9]{1,32}$"
-                title:
-                    type: string
-                    maxLength: 512
-                    default: ""
-                color:
-                    type: string
-                    enum: [white, black]
-                    default: white
-                chapterId:
-                    type: string
-                    default: ""
-                deleted:
-                    type: boolean
-                    default: false
-                updatedAt:
+                    pattern: "^[A-Za-z0-9]{1,32}(:[A-Za-z0-9]{1,32})?:$"
+                resetAt:
                     type: integer
                     format: int64
                     minimum: 0
-                    default: 0
-                    description: Client timestamp (Unix ms); if omitted or 0 (legacy clients), server assigns current time
-            additionalProperties: false
         SyncRequest:
             type: object
-            required: [since]
+            required: [since, studies, progress, resets]
             properties:
                 since:
                     type: integer
@@ -299,7 +267,7 @@ components:
                     type: array
                     maxItems: 1000
                     items:
-                        $ref: "#/components/schemas/StudyInput"
+                        $ref: "#/components/schemas/Study"
                     default: []
                 progress:
                     type: array
@@ -307,12 +275,18 @@ components:
                     items:
                         $ref: "#/components/schemas/CardProgress"
                     default: []
+                resets:
+                    type: array
+                    maxItems: 1000
+                    items:
+                        $ref: "#/components/schemas/ScopeReset"
+                    default: []
                 stats:
                     $ref: "#/components/schemas/UserStats"
             additionalProperties: false
         SyncResponse:
             type: object
-            required: [seq, studies, progress, epoch]
+            required: [seq, studies, progress, resets, epoch]
             properties:
                 seq:
                     type: integer
@@ -321,8 +295,8 @@ components:
                     type: string
                     description: >-
                         Database generation identifier. Changes when the server database is
-                        deleted and recreated; clients must discard locally mirrored progress
-                        and stats when a previously seen epoch changes.
+                        deleted and recreated; clients re-queue local state to re-seed the
+                        fresh database instead of wiping local progress.
                 studies:
                     type: array
                     items:
@@ -331,6 +305,11 @@ components:
                     type: array
                     items:
                         $ref: "#/components/schemas/CardProgress"
+                resets:
+                    type: array
+                    description: All current scope reset watermarks for the user
+                    items:
+                        $ref: "#/components/schemas/ScopeReset"
                 stats:
                     $ref: "#/components/schemas/UserStats"
         UserStats:

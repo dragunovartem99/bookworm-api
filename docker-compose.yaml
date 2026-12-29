@@ -1,0 +1,19 @@
+services:
+    bookworm-api:
+        container_name: bookworm-api
+        image: bookworm-api
+        build: .
+        env_file: .env
+        environment:
+            PORT: 50008
+            DB_PATH: /data/bookworm.db
+        # Loopback only: the API is reached through Caddy. Docker bypasses
+        # host firewalls, so a bare "50008:50008" would expose it publicly.
+        ports:
+            - "127.0.0.1:50008:50008"
+        volumes:
+            - bookworm-data:/data
+        restart: unless-stopped
+
+volumes:
+    bookworm-data:

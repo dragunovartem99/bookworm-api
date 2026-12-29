@@ -1,0 +1,317 @@
+openapi: 3.1.0
+info:
+    title: bookworm-api
+    version: 0.1.0
+    description: >-
+        Sync backend for Bookworm. Stores only Lichess sign-in tokens (encrypted at rest),
+        the user's study list (ids, titles, preferences, tombstones) and per-card spaced
+        repetition state. Study PGNs and move trees are never stored here: clients fetch
+        them from Lichess directly with the stored Lichess token.
+servers:
+    - url: https://bookworm.dragunov.dev
+    - url: http://localhost:50008
+      description: Local development
+paths:
+    /health:
+        get:
+            summary: Liveness check
+            security: []
+            responses:
+                "200":
+                    description: Process is up
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [status]
+                                properties:
+                                    status:
+                                        type: string
+                                        const: ok
+    /auth/lichess:
+        post:
+            summary: Exchange a Lichess OAuth access token for a Bookworm session token
+            description: >-
+                Verifies the token against https://lichess.org/api/account, stores it
+                encrypted (AES-256-GCM, key derived from SESSION_SECRET) and returns a
+                stateless HMAC session token valid for 90 days. Rate limited per IP
+                (10 requests per 10 minutes).
+            security: []
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [accessToken]
+                            properties:
+                                accessToken:
+                                    type: string
+                                    maxLength: 1024
+                            additionalProperties: false
+            responses:
+                "200":
+                    description: Signed-in session
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/SignInResponse"
+                "400":
+                    $ref: "#/components/responses/Error"
+                "401":
+                    description: Lichess rejected the token
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/Error"
+                "429":
+                    $ref: "#/components/responses/Error"
+                "502":
+                    description: Lichess could not be reached to verify the token
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/Error"
+    /me:
+        get:
+            summary: Current user identity from the session token
+            responses:
+                "200":
+                    description: Authenticated user
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/User"
+                "401":
+                    $ref: "#/components/responses/Error"
+    /auth/lichess/token:
+        get:
+            summary: Get the stored Lichess token for direct browser-to-Lichess fetches
+            description: >-
+                Browsers fetch study lists and PGNs from lichess.org directly (so each user
+                uses their own IP and Lichess rate-limit budget), never through this API.
+            responses:
+                "200":
+                    description: Decrypted Lichess access token
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [accessToken]
+                                properties:
+                                    accessToken:
+                                        type: string
+                "401":
+                    $ref: "#/components/responses/Error"
+                "404":
+                    description: No Lichess token is stored (e.g. after DELETE)
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/Error"
+        delete:
+            summary: Forget the Lichess token on the server (keeps progress and studies)
+            responses:
+                "204":
+                    description: Token deleted
+                "401":
+                    $ref: "#/components/responses/Error"
+    /sync:
+        get:
+            summary: Pull changes since a sequence cursor
+            description: With `since=0` (or omitted) returns the user's full state.
+            parameters:
+                - name: since
+                  in: query
+                  schema:
+                      type: integer
+                      format: int64
+                      minimum: 0
+                      default: 0
+            responses:
+                "200":
+                    description: Rows with server sequence > since plus current seq
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/SyncResponse"
+                "400":
+                    $ref: "#/components/responses/Error"
+                "401":
+                    $ref: "#/components/responses/Error"
+        post:
+            summary: Push changed rows and pull other devices' changes in one round trip
+            description: >-
+                Upserts studies (last writer wins, including tombstones) and card progress
+                (per-card last writer wins by `reviewedAt`). Returns every row with sequence
+                > `since`, which includes the server's winning value for any conflicting
+                card the client just sent. The returned `seq` is the cursor for the next call.
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            $ref: "#/components/schemas/SyncRequest"
+            responses:
+                "200":
+                    description: Merged delta after applying this batch
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/SyncResponse"
+                "400":
+                    $ref: "#/components/responses/Error"
+                "401":
+                    $ref: "#/components/responses/Error"
+                "413":
+                    description: Body exceeds 4 MiB or batch limits exceeded
+                    content:
+                        application/json:
+                            schema:
+                                $ref: "#/components/schemas/Error"
+components:
+    securitySchemes:
+        bearerAuth:
+            type: http
+            scheme: bearer
+            bearerFormat: token
+            description: HMAC session token returned by POST /auth/lichess
+    schemas:
+        Error:
+            type: object
+            required: [error]
+            properties:
+                error:
+                    type: string
+        User:
+            type: object
+            required: [id, username]
+            properties:
+                id:
+                    type: string
+                    description: Lichess account id (lowercase slug)
+                username:
+                    type: string
+        SignInResponse:
+            type: object
+            required: [token, expiresAt, user]
+            properties:
+                token:
+                    type: string
+                expiresAt:
+                    type: integer
+                    format: int64
+                    description: Unix seconds when the session token expires
+                user:
+                    $ref: "#/components/schemas/User"
+        Study:
+            type: object
+            required: [studyId, title, color, chapterId, deleted]
+            properties:
+                studyId:
+                    type: string
+                    pattern: "^[A-Za-z0-9]{1,32}$"
+                title:
+                    type: string
+                    maxLength: 512
+                color:
+                    type: string
+                    enum: [white, black]
+                chapterId:
+                    type: string
+                deleted:
+                    type: boolean
+                    description: Tombstone so other devices remove the study locally
+        CardProgress:
+            type: object
+            description: Times are Unix epoch milliseconds; interval is in days.
+            required: [cardKey, dueAt, interval, reviews, lapses, reviewedAt]
+            properties:
+                cardKey:
+                    type: string
+                    minLength: 1
+                    maxLength: 512
+                    description: Stable card key, e.g. studyId:chapterId:color:uciPath
+                dueAt:
+                    type: integer
+                    format: int64
+                interval:
+                    type: integer
+                    minimum: 0
+                reviews:
+                    type: integer
+                    minimum: 0
+                lapses:
+                    type: integer
+                    minimum: 0
+                reviewedAt:
+                    type: integer
+                    format: int64
+        StudyInput:
+            type: object
+            required: [studyId]
+            properties:
+                studyId:
+                    type: string
+                    pattern: "^[A-Za-z0-9]{1,32}$"
+                title:
+                    type: string
+                    maxLength: 512
+                    default: ""
+                color:
+                    type: string
+                    enum: [white, black]
+                    default: white
+                chapterId:
+                    type: string
+                    default: ""
+                deleted:
+                    type: boolean
+                    default: false
+            additionalProperties: false
+        SyncRequest:
+            type: object
+            required: [since]
+            properties:
+                since:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    default: 0
+                studies:
+                    type: array
+                    maxItems: 1000
+                    items:
+                        $ref: "#/components/schemas/StudyInput"
+                    default: []
+                progress:
+                    type: array
+                    maxItems: 20000
+                    items:
+                        $ref: "#/components/schemas/CardProgress"
+                    default: []
+            additionalProperties: false
+        SyncResponse:
+            type: object
+            required: [seq, studies, progress]
+            properties:
+                seq:
+                    type: integer
+                    format: int64
+                studies:
+                    type: array
+                    items:
+                        $ref: "#/components/schemas/Study"
+                progress:
+                    type: array
+                    items:
+                        $ref: "#/components/schemas/CardProgress"
+    responses:
+        Error:
+            description: "Failure body with an error message"
+            content:
+                application/json:
+                    schema:
+                        $ref: "#/components/schemas/Error"
+security:
+    - bearerAuth: []

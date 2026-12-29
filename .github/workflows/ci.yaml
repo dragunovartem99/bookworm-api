@@ -1,0 +1,14 @@
+name: CI
+
+on:
+    pull_request:
+        branches: ["main"]
+    workflow_call:
+
+jobs:
+    pipes:
+        uses: dragunovartem99/pipes/.github/workflows/ci-checks.yaml@v3.3.0
+        with:
+            setup: go
+            runner: make
+            checks: '["fmt-check", "lint", "vet", "test"]'

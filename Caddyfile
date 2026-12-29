@@ -1,0 +1,4 @@
+bookworm.dragunov.dev {
+    encode zstd gzip
+    reverse_proxy localhost:50008
+}

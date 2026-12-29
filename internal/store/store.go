@@ -1,0 +1,114 @@
+// Package store keeps users, encrypted Lichess tokens, study lists and card
+// progress in SQLite. Study PGNs and move trees are never stored here: clients
+// fetch them from Lichess directly.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+var ErrNotFound = errors.New("not found")
+
+type User struct {
+	LichessID string
+	Username  string
+	TokenEnc  []byte
+}
+
+type Study struct {
+	StudyID   string `json:"studyId"`
+	Title     string `json:"title"`
+	Color     string `json:"color"`
+	ChapterID string `json:"chapterId"`
+	Deleted   bool   `json:"deleted"`
+}
+
+type CardProgress struct {
+	CardKey    string `json:"cardKey"`
+	DueAt      int64  `json:"dueAt"`
+	Interval   int64  `json:"interval"`
+	Reviews    int64  `json:"reviews"`
+	Lapses     int64  `json:"lapses"`
+	ReviewedAt int64  `json:"reviewedAt"`
+}
+
+type Store struct {
+	db             *sql.DB
+	upsertStudy    *sql.Stmt
+	upsertProgress *sql.Stmt
+}
+
+// Open opens (or creates) the SQLite database and prepares its statements.
+func Open(path string) (*Store, error) {
+	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate"
+
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	// WAL allows concurrent readers, while IMMEDIATE transactions serialize
+	// writers up front instead of deadlocking on lock upgrade.
+	db.SetMaxOpenConns(4)
+
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("apply schema: %w", err)
+	}
+
+	upsertStudy, err := db.Prepare(upsertStudySQL)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	upsertProgress, err := db.Prepare(upsertProgressSQL)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+
+	return &Store{db: db, upsertStudy: upsertStudy, upsertProgress: upsertProgress}, nil
+}
+
+func (s *Store) Close() error {
+	s.upsertStudy.Close()
+	s.upsertProgress.Close()
+	return s.db.Close()
+}
+
+// UpsertUser saves the user profile and its encrypted Lichess token on first
+// sign-in or token replacement, preserving the sync sequence counter.
+func (s *Store) UpsertUser(ctx context.Context, u User) error {
+	_, err := s.db.ExecContext(ctx, `
+INSERT INTO users (lichess_id, username, token_enc, seq, created_at)
+VALUES (?, ?, ?, 0, ?)
+ON CONFLICT (lichess_id) DO UPDATE SET
+	username  = excluded.username,
+	token_enc = excluded.token_enc
+`, u.LichessID, u.Username, u.TokenEnc, time.Now().UnixMilli())
+
+	return err
+}
+
+func (s *Store) Token(ctx context.Context, lichessID string) ([]byte, error) {
+	var data []byte
+	err := s.db.QueryRowContext(ctx, `SELECT token_enc FROM users WHERE lichess_id = ?`, lichessID).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && len(data) == 0) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return data, nil
+}
+
+func (s *Store) DeleteToken(ctx context.Context, lichessID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET token_enc = NULL WHERE lichess_id = ?`, lichessID)
+	return err
+}

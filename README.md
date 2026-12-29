@@ -11,12 +11,15 @@ In one SQLite file (`modernc.org/sqlite`, pure Go, no CGO):
 
 - `users`: Lichess `id` and `username`, the Lichess OAuth token encrypted at rest (AES-256-GCM, key
   derived from `SESSION_SECRET`), and a per-user monotonic sync counter `seq`.
-- `user_studies`: study id, title, preferred color and chapter, and a `deleted` tombstone flag, plus `seq`.
-  No PGNs, no move trees.
+- `user_studies`: study id, title, legacy color/chapter columns, a `deleted` tombstone flag, `updatedAt`
+  (client LWW timestamp) and `seq`. No PGNs, no move trees.
 - `card_progress`: `cardKey` → `dueAt`, `interval`, `reviews`, `lapses`, `reviewedAt` (Unix milliseconds
-  for times), plus `seq`. Only reviewed cards exist; new cards are not stored.
+  for times), `deleted` (reset tombstone) and `seq`. Only reviewed or tombstoned cards exist.
 - `user_stats`: optional one row per user with gamification counters — `totalPoints`, `streakDays`, `lastDay`
   and `updatedAt` (last writer wins by `updatedAt`), plus `seq`. Synced through the `stats` field of `/sync`.
+
+Schema changes are applied through versioned migrations (`PRAGMA user_version`); never edit `schemaV1`
+retroactively, only append a new migration slice.
 
 Signing in does not require a password or an allow-list: any Lichess account can sign in and sees only its
 own rows. Sessions are stateless HMAC-SHA256 tokens (`SESSION_SECRET`), valid for 90 days, so no session
@@ -34,7 +37,7 @@ using their own IP and rate-limit budget:
    (Bearer session auth) so private studies open immediately without another Lichess redirect. Or the
    user can simply do the one-click Lichess PKCE redirect again.
 4. Browser pulls `GET /sync?since=0`, then fetches each study's PGN straight from Lichess and merges it
-   locally. Study sync afterwards only happens on explicit user action, keeping localStorage authoritative
+   locally. Study sync afterwards only happens on explicit user action, keeping browser IndexedDB authoritative
    offline.
 
 `LICHESS_URL` (optional, default `https://lichess.org`) overrides the Lichess base URL.
@@ -56,14 +59,19 @@ Contract in [`openapi.yaml`](openapi.yaml). Every failure answers with `{ "error
 ### Sync semantics
 
 - **Per-card last-write-wins by `reviewedAt`**: `ON CONFLICT ... DO UPDATE ... WHERE excluded.reviewed_at >=
-  card_progress.reviewed_at` runs inside a single `BEGIN IMMEDIATE` transaction. A losing write keeps its
-  old `seq`, and the client receives the winning server value back in the same response, so both devices
-  converge without extra requests.
-- **Study list last writer wins**, including `deleted: true` tombstones so a deleted study does not
-  resurrect from another device's full-state push.
-- **Sequence cursor**: every `POST /sync` batch increments `users.seq` by one and stamps all written rows
-  with the new batch `seq`. Clients persist the returned `seq` and pass it as `since` next time. If a client
-  sends a cursor ahead of the server's (e.g. after a database restore), it is clamped safely.
+  card_progress.reviewed_at` runs inside a single `BEGIN IMMEDIATE` transaction. `deleted: true` rows are
+  tombstones for card/chapter/study resets (`reviewedAt` = deletion time). Deleting a study also marks its
+  progress rows as deleted tombstones so they stop travelling in full syncs.
+- **Study list last writer wins by `updatedAt`**, including `deleted: true` tombstones. Legacy clients
+  sending `updatedAt: 0` get server current time.
+- **Stats last writer wins by `updatedAt`**: `GET /sync` returns `stats` only when its row is newer than
+  `since`; `POST /sync` always includes current `stats` (when present), so losing stats pushes also get
+  the winning value back immediately.
+- **Every pushed key gets a winner back**: losing study/card writes keep their old `seq`, and the server
+  explicitly includes their current winning rows in the same response.
+- **Sequence cursor**: a non-empty `POST /sync` batch increments `users.seq` by one and stamps written rows
+  with the new batch `seq`. Empty batches are read-only and leave `seq` unchanged. If a client sends a
+  cursor ahead of the server's (e.g. after a database restore), it is clamped safely.
 
 ## Configuration
 
@@ -85,6 +93,10 @@ make run
 `make` runs `fmt-check`, `lint` (golangci-lint pinned in `tools/go.mod`), `vet` and race-enabled tests.
 
 ## Deployment
+
+Deploy `bookworm-api` before the frontend when rolling out sync protocol fields: the API
+is backward-compatible with older clients (`updatedAt: 0` defaults to server time, omitted
+`deleted` is optional), while newer clients send fields older API builds reject.
 
 Pull requests run `make fmt-check`, `lint`, `vet` and `test` through [pipes](https://github.com/dragunovartem99/pipes)
 `ci-checks`. Pushes to `main` run the same checks first, then pipes `deploy-vps` (strategy `checkout`) builds a

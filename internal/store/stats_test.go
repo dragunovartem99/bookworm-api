@@ -24,7 +24,7 @@ func TestSyncStatsLastWriteWinsAndDelta(t *testing.T) {
 		t.Fatalf("created stats = %+v, err=%v", created.Stats, err)
 	}
 
-	// Older updatedAt loses and is not broadcast in later deltas.
+	// Older updatedAt loses; the POST response still returns the winning stats row.
 	stale, err := s.Sync(ctx, "alice", SyncInput{
 		Since: created.Seq,
 		Stats: &UserStats{TotalPoints: 999, StreakDays: 1, LastDay: "2026-12-20", UpdatedAt: 1000},
@@ -32,8 +32,8 @@ func TestSyncStatsLastWriteWinsAndDelta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stale.Stats != nil {
-		t.Fatalf("stale write should not appear in delta: %+v", stale.Stats)
+	if stale.Stats == nil || stale.Stats.TotalPoints != 100 {
+		t.Fatalf("losing push should receive winning stats in POST response: %+v", stale.Stats)
 	}
 
 	// New device with cursor 0 sees the winning row and advances mirror.

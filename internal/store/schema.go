@@ -1,6 +1,6 @@
 package store
 
-const schema = `
+const schemaV1 = `
 CREATE TABLE IF NOT EXISTS users (
 	lichess_id TEXT PRIMARY KEY,
 	username   TEXT    NOT NULL,
@@ -45,34 +45,47 @@ CREATE TABLE IF NOT EXISTS user_stats (
 CREATE INDEX IF NOT EXISTS user_stats_seq ON user_stats (lichess_id, seq);
 `
 
+// migrations run in order inside IMMEDIATE transactions, tracked by PRAGMA
+// user_version. Databases created before versioning have user_version = 0, so v1
+// is idempotent (including user_stats from PR #1) and v2 only adds new columns.
+var migrations = [][]string{
+	{schemaV1},
+	{
+		`ALTER TABLE user_studies ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE card_progress ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0`,
+	},
+}
+
 const upsertStudySQL = `
-INSERT INTO user_studies (lichess_id, study_id, title, color, chapter_id, deleted, seq)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+INSERT INTO user_studies (lichess_id, study_id, title, color, chapter_id, deleted, updated_at, seq)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (lichess_id, study_id) DO UPDATE SET
 	title      = excluded.title,
 	color      = excluded.color,
 	chapter_id = excluded.chapter_id,
 	deleted    = excluded.deleted,
+	updated_at = excluded.updated_at,
 	seq        = excluded.seq
+WHERE excluded.updated_at >= user_studies.updated_at
 `
 
 // Per-card last-write-wins by reviewed_at: a stale write leaves both the
-// progress row and its seq untouched, so it is never broadcast as new.
+// progress row and its seq untouched. Tombstones (deleted = 1) use reviewed_at
+// as their deletion timestamp, so resets propagate like reviews.
 const upsertProgressSQL = `
-INSERT INTO card_progress (lichess_id, card_key, due_at, interval, reviews, lapses, reviewed_at, seq)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO card_progress (lichess_id, card_key, due_at, interval, reviews, lapses, reviewed_at, deleted, seq)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (lichess_id, card_key) DO UPDATE SET
 	due_at      = excluded.due_at,
 	interval    = excluded.interval,
 	reviews     = excluded.reviews,
 	lapses      = excluded.lapses,
 	reviewed_at = excluded.reviewed_at,
+	deleted     = excluded.deleted,
 	seq         = excluded.seq
 WHERE excluded.reviewed_at >= card_progress.reviewed_at
 `
 
-// Stats use one row per user with last-write-wins by updated_at, matching the
-// conflict semantics of card progress and keeping the seq cursor on acceptance.
 const upsertStatsSQL = `
 INSERT INTO user_stats (lichess_id, total_points, streak_days, last_day, updated_at, seq)
 VALUES (?, ?, ?, ?, ?, ?)

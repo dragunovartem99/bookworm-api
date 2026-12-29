@@ -142,11 +142,12 @@ paths:
         post:
             summary: Push changed rows and pull other devices' changes in one round trip
             description: >-
-                Upserts studies (last writer wins, including tombstones) and card progress
-                (per-card last writer wins by `reviewedAt`) and optional user stats (last writer wins by
-                `updatedAt`). Returns every row with sequence
-                > `since`, which includes the server's winning value for any conflicting
-                card the client just sent. The returned `seq` is the cursor for the next call.
+                Upserts studies (last writer wins by `updatedAt`, including tombstones),
+                card progress (per-card last writer wins by `reviewedAt`, including
+                `deleted: true` reset tombstones) and user stats (last writer wins by
+                `stats.updatedAt`). Returns every row with sequence > `since`, the server's
+                winning value for every study/card pushed in the batch, and current `stats`
+                when present. Empty batches do not advance `seq`.
             requestBody:
                 required: true
                 content:
@@ -207,7 +208,7 @@ components:
                     $ref: "#/components/schemas/User"
         Study:
             type: object
-            required: [studyId, title, color, chapterId, deleted]
+            required: [studyId, title, color, chapterId, deleted, updatedAt]
             properties:
                 studyId:
                     type: string
@@ -223,15 +224,20 @@ components:
                 deleted:
                     type: boolean
                     description: Tombstone so other devices remove the study locally
+                updatedAt:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    description: Client modification timestamp (Unix ms); server last-write-wins key
         CardProgress:
             type: object
-            description: Times are Unix epoch milliseconds; interval is in days.
+            description: Times are Unix epoch milliseconds; interval is in days. Set deleted=true with reviewedAt as the deletion time to tombstone a card reset.
             required: [cardKey, dueAt, interval, reviews, lapses, reviewedAt]
             properties:
                 cardKey:
                     type: string
                     minLength: 1
-                    maxLength: 512
+                    maxLength: 2048
                     description: Stable card key, e.g. studyId:chapterId:color:uciPath
                 dueAt:
                     type: integer
@@ -248,6 +254,10 @@ components:
                 reviewedAt:
                     type: integer
                     format: int64
+                deleted:
+                    type: boolean
+                    default: false
+                    description: Tombstone for a reset/deleted card; reviewedAt is its deletion timestamp
         StudyInput:
             type: object
             required: [studyId]
@@ -269,6 +279,12 @@ components:
                 deleted:
                     type: boolean
                     default: false
+                updatedAt:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                    default: 0
+                    description: Client timestamp (Unix ms); if omitted or 0 (legacy clients), server assigns current time
             additionalProperties: false
         SyncRequest:
             type: object

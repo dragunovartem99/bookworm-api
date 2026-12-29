@@ -27,6 +27,7 @@ type Study struct {
 	Color     string `json:"color"`
 	ChapterID string `json:"chapterId"`
 	Deleted   bool   `json:"deleted"`
+	UpdatedAt int64  `json:"updatedAt"`
 }
 
 type CardProgress struct {
@@ -36,6 +37,7 @@ type CardProgress struct {
 	Reviews    int64  `json:"reviews"`
 	Lapses     int64  `json:"lapses"`
 	ReviewedAt int64  `json:"reviewedAt"`
+	Deleted    bool   `json:"deleted"`
 }
 
 type UserStats struct {
@@ -52,7 +54,8 @@ type Store struct {
 	upsertStats    *sql.Stmt
 }
 
-// Open opens (or creates) the SQLite database and prepares its statements.
+// Open opens (or creates) the SQLite database, migrates its schema and prepares
+// statements.
 func Open(path string) (*Store, error) {
 	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_txlock=immediate"
 
@@ -64,9 +67,9 @@ func Open(path string) (*Store, error) {
 	// writers up front instead of deadlocking on lock upgrade.
 	db.SetMaxOpenConns(4)
 
-	if _, err := db.Exec(schema); err != nil {
+	if err := migrate(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("apply schema: %w", err)
+		return nil, fmt.Errorf("apply migrations: %w", err)
 	}
 
 	upsertStudy, err := db.Prepare(upsertStudySQL)
@@ -88,6 +91,37 @@ func Open(path string) (*Store, error) {
 	return &Store{
 		db: db, upsertStudy: upsertStudy, upsertProgress: upsertProgress, upsertStats: upsertStats,
 	}, nil
+}
+
+func migrate(db *sql.DB) error {
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+
+	for version < len(migrations) {
+		next := version + 1
+		tx, err := db.BeginTx(context.Background(), nil)
+		if err != nil {
+			return err
+		}
+		for _, statement := range migrations[version] {
+			if _, err := tx.Exec(statement); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("migration %d: %w", next, err)
+			}
+		}
+		if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, next)); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration %d version: %w", next, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("migration %d commit: %w", next, err)
+		}
+		version = next
+	}
+
+	return nil
 }
 
 func (s *Store) Close() error {

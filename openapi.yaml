@@ -48,7 +48,6 @@ paths:
                                 accessToken:
                                     type: string
                                     maxLength: 1024
-                            additionalProperties: false
             responses:
                 "200":
                     description: Signed-in session
@@ -123,13 +122,16 @@ paths:
                 Upserts studies (last writer wins by `updatedAt`, including tombstones),
                 card progress (per-card last writer wins by `reviewedAt`, including
                 `deleted: true` tombstones for branch pruning), scope reset watermarks
-                (last writer wins by `resetAt` per prefix) and user stats (last writer
-                wins by `stats.updatedAt`). Active cards with `reviewedAt <= resetAt`
-                under a scope prefix lose to that reset. Returns every row with
+                (last writer wins by `resetAt` per prefix, without
+                per-card tombstone fan-out) and user stats (last writer wins by
+                `stats.updatedAt`). Cards with `reviewedAt <= resetAt` under a scope
+                prefix are covered by that reset and never returned. Returns every row with
                 sequence > `since`, server winners for losing pushes, all current
-                `resets` and current `stats` when present. Empty batches do not advance
-                `seq`. Missing user rows for valid stateless sessions are recreated
-                without touching their stored Lichess token.
+                `resets` and current `stats` when present (stats are always returned
+                when present and are not carried by `seq`). Only batches containing
+                `studies` or `progress` advance `seq`. Unknown JSON fields are ignored
+                for forward compatibility. Missing user rows for valid stateless
+                sessions are recreated without touching their stored Lichess token.
             requestBody:
                 required: true
                 content:
@@ -191,7 +193,6 @@ components:
         Study:
             type: object
             required: [studyId, title, color, deleted, updatedAt]
-            additionalProperties: false
             properties:
                 studyId:
                     type: string
@@ -213,7 +214,6 @@ components:
                     description: Client modification timestamp (Unix ms); server last-write-wins key (0 is replaced with server time)
         CardProgress:
             type: object
-            additionalProperties: false
             description: Times are Unix epoch milliseconds; interval is in days. deleted=true marks a pruned-branch or reset tombstone using reviewedAt.
             required: [cardKey, dueAt, interval, reviews, lapses, reviewedAt, deleted]
             properties:
@@ -240,16 +240,15 @@ components:
                 deleted:
                     type: boolean
                     default: false
-                    description: Tombstone for a deleted card; reviewedAt is its deletion timestamp
+                    description: Tombstone for a pruned card branch; reviewedAt is its deletion timestamp
         ScopeReset:
             type: object
             required: [prefix, resetAt]
-            additionalProperties: false
-            description: Reset watermark for all cards under `prefix` (`studyId:` or `studyId:chapterId:`). Active cards with `reviewedAt <= resetAt` are treated as deleted.
+            description: Reset watermark for all cards under `prefix` (`studyId:` or `studyId:chapterId:`). Cards with `reviewedAt <= resetAt` are treated as deleted and filtered out of responses. Deleting a study also writes a `studyId:` watermark.
             properties:
                 prefix:
                     type: string
-                    pattern: "^[A-Za-z0-9]{1,32}(:[A-Za-z0-9]{1,32})?:$"
+                    pattern: "^[A-Za-z0-9_-]{1,64}(:[A-Za-z0-9_-]{1,64})?:$"
                 resetAt:
                     type: integer
                     format: int64
@@ -283,7 +282,6 @@ components:
                     default: []
                 stats:
                     $ref: "#/components/schemas/UserStats"
-            additionalProperties: false
         SyncResponse:
             type: object
             required: [seq, studies, progress, resets, epoch]
@@ -332,7 +330,6 @@ components:
                     type: integer
                     format: int64
                     minimum: 0
-            additionalProperties: false
     responses:
         Error:
             description: "Failure body with an error message"

@@ -5,23 +5,24 @@ import (
 	"testing"
 )
 
-func TestSyncStatsLastWriteWinsAndDelta(t *testing.T) {
+func TestSyncStatsLastWriteWinsAndAlwaysReturned(t *testing.T) {
 	s := openTestStore(t)
 	ctx := context.Background()
 	createUser(t, s, "alice", "tok")
 
 	// Empty state omits stats entirely.
-	empty, err := s.Changes(ctx, "alice", 0)
+	empty, err := s.Sync(ctx, "alice", SyncInput{Since: 0})
 	if err != nil || empty.Stats != nil {
 		t.Fatalf("expected no stats initially, got %+v err=%v", empty.Stats, err)
 	}
 
+	// Stats-only pushes do not advance the row sequence cursor.
 	created, err := s.Sync(ctx, "alice", SyncInput{
 		Since: 0,
 		Stats: &UserStats{TotalPoints: 100, StreakDays: 3, LastDay: "2026-12-28", UpdatedAt: 2000},
 	})
-	if err != nil || created.Stats == nil || created.Stats.TotalPoints != 100 {
-		t.Fatalf("created stats = %+v, err=%v", created.Stats, err)
+	if err != nil || created.Stats == nil || created.Stats.TotalPoints != 100 || created.Seq != 0 {
+		t.Fatalf("created stats = %+v, err=%v", created, err)
 	}
 
 	// Older updatedAt loses; the POST response still returns the winning stats row.
@@ -32,19 +33,13 @@ func TestSyncStatsLastWriteWinsAndDelta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stale.Stats == nil || stale.Stats.TotalPoints != 100 {
-		t.Fatalf("losing push should receive winning stats in POST response: %+v", stale.Stats)
+	if stale.Stats == nil || stale.Stats.TotalPoints != 100 || stale.Seq != created.Seq {
+		t.Fatalf("losing push should receive winning stats in POST response: %+v", stale)
 	}
 
-	// New device with cursor 0 sees the winning row and advances mirror.
-	fresh, err := s.Changes(ctx, "alice", 0)
-	if err != nil || fresh.Stats == nil || fresh.Stats.TotalPoints != 100 || fresh.Stats.StreakDays != 3 {
-		t.Fatalf("fresh pull stats = %+v, err=%v", fresh.Stats, err)
-	}
-
-	// Pull since current seq returns nil stats when nothing newer was written.
-	noChange, err := s.Changes(ctx, "alice", fresh.Seq)
-	if err != nil || noChange.Stats != nil {
-		t.Fatalf("expected no stats delta, got %+v err=%v", noChange.Stats, err)
+	// Every response carries current stats even when cursor is up to date.
+	noChange, err := s.Sync(ctx, "alice", SyncInput{Since: stale.Seq})
+	if err != nil || noChange.Stats == nil || noChange.Stats.TotalPoints != 100 || noChange.Stats.StreakDays != 3 {
+		t.Fatalf("expected current stats on up-to-date pull, got %+v err=%v", noChange, err)
 	}
 }

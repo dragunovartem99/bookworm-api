@@ -28,6 +28,7 @@ func (s *server) postSync(w http.ResponseWriter, r *http.Request) {
 
 	snapshot, err := s.store.Sync(r.Context(), identity(r).ID, store.SyncInput{
 		Since:    body.Since,
+		Username: identity(r).Username,
 		Studies:  body.Studies,
 		Progress: body.Progress,
 		Resets:   body.Resets,
@@ -136,7 +137,19 @@ func validResetPrefix(prefix string) bool {
 		return false
 	}
 	for _, part := range parts {
-		if !validStudyID(part) {
+		if !validPrefixPart(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func validPrefixPart(part string) bool {
+	if part == "" {
+		return false
+	}
+	for _, ch := range part {
+		if (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') && ch != '-' && ch != '_' {
 			return false
 		}
 	}

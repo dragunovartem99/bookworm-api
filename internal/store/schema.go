@@ -14,8 +14,8 @@ CREATE TABLE IF NOT EXISTS user_studies (
 	study_id   TEXT    NOT NULL,
 	title      TEXT    NOT NULL DEFAULT '',
 	color      TEXT    NOT NULL DEFAULT 'white',
-	chapter_id TEXT    NOT NULL DEFAULT '',
 	deleted    INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0,
 	seq        INTEGER NOT NULL,
 	PRIMARY KEY (lichess_id, study_id)
 );
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS card_progress (
 	reviews     INTEGER NOT NULL,
 	lapses      INTEGER NOT NULL,
 	reviewed_at INTEGER NOT NULL,
+	deleted     INTEGER NOT NULL DEFAULT 0,
 	seq         INTEGER NOT NULL,
 	PRIMARY KEY (lichess_id, card_key)
 );
@@ -39,36 +40,21 @@ CREATE TABLE IF NOT EXISTS user_stats (
 	total_points INTEGER NOT NULL DEFAULT 0,
 	streak_days  INTEGER NOT NULL DEFAULT 0,
 	last_day     TEXT NOT NULL DEFAULT '',
-	updated_at   INTEGER NOT NULL DEFAULT 0,
-	seq          INTEGER NOT NULL DEFAULT 0
+	updated_at   INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS user_stats_seq ON user_stats (lichess_id, seq);
-`
 
-// migrations run in order inside IMMEDIATE transactions, tracked by PRAGMA
-// user_version. Databases created before versioning have user_version = 0, so v1
-// is idempotent (including user_stats from PR #1) and v2 only adds new columns.
-var migrations = [][]string{
-	{schemaV1},
-	{
-		`ALTER TABLE user_studies ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE card_progress ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0`,
-	},
-	{
-		`CREATE TABLE IF NOT EXISTS app_meta (
-			key   TEXT PRIMARY KEY,
-			value TEXT NOT NULL
-		)`,
-	},
-	{
-		`CREATE TABLE IF NOT EXISTS scope_resets (
-			lichess_id   TEXT    NOT NULL REFERENCES users (lichess_id) ON DELETE CASCADE,
-			scope_prefix TEXT    NOT NULL,
-			reset_at     INTEGER NOT NULL,
-			PRIMARY KEY (lichess_id, scope_prefix)
-		)`,
-	},
-}
+CREATE TABLE IF NOT EXISTS scope_resets (
+	lichess_id   TEXT    NOT NULL REFERENCES users (lichess_id) ON DELETE CASCADE,
+	scope_prefix TEXT    NOT NULL,
+	reset_at     INTEGER NOT NULL,
+	PRIMARY KEY (lichess_id, scope_prefix)
+);
+
+CREATE TABLE IF NOT EXISTS app_meta (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+`
 
 const upsertStudySQL = `
 INSERT INTO user_studies (lichess_id, study_id, title, color, deleted, updated_at, seq)
@@ -92,7 +78,8 @@ WHERE excluded.reset_at >= scope_resets.reset_at
 
 // Per-card last-write-wins by reviewed_at: a stale write leaves both the
 // progress row and its seq untouched. Tombstones (deleted = 1) use reviewed_at
-// as their deletion timestamp, so resets propagate like reviews.
+// as their deletion timestamp. Scope resets are pure watermarks in scope_resets
+// and never fan out per-card tombstones.
 const upsertProgressSQL = `
 INSERT INTO card_progress (lichess_id, card_key, due_at, interval, reviews, lapses, reviewed_at, deleted, seq)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -108,13 +95,12 @@ WHERE excluded.reviewed_at >= card_progress.reviewed_at
 `
 
 const upsertStatsSQL = `
-INSERT INTO user_stats (lichess_id, total_points, streak_days, last_day, updated_at, seq)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO user_stats (lichess_id, total_points, streak_days, last_day, updated_at)
+VALUES (?, ?, ?, ?, ?)
 ON CONFLICT (lichess_id) DO UPDATE SET
 	total_points = excluded.total_points,
 	streak_days  = excluded.streak_days,
 	last_day     = excluded.last_day,
-	updated_at   = excluded.updated_at,
-	seq          = excluded.seq
+	updated_at   = excluded.updated_at
 WHERE excluded.updated_at >= user_stats.updated_at
 `

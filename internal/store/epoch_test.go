@@ -18,7 +18,7 @@ func TestEpochSurvivesReopenAndChangesOnDatabaseRecreation(t *testing.T) {
 	if err := first.UpsertUser(ctx, User{LichessID: "alice", Username: "alice"}); err != nil {
 		t.Fatal(err)
 	}
-	changes, err := first.Changes(ctx, "alice", 0)
+	changes, err := first.Sync(ctx, "alice", SyncInput{Since: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestEpochSurvivesReopenAndChangesOnDatabaseRecreation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reopenSnap, err := reopened.Changes(ctx, "alice", 0)
+	reopenSnap, err := reopened.Sync(ctx, "alice", SyncInput{Since: 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestEpochSurvivesReopenAndChangesOnDatabaseRecreation(t *testing.T) {
 	if err := recreated.UpsertUser(ctx, User{LichessID: "alice", Username: "alice"}); err != nil {
 		t.Fatal(err)
 	}
-	freshSnap, err := recreated.Changes(ctx, "alice", 0)
+	freshSnap, err := recreated.Sync(ctx, "alice", SyncInput{Since: 0})
 	if err != nil {
 		t.Fatal(err)
 	}

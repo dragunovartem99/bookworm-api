@@ -61,7 +61,9 @@ Contract in [`openapi.yaml`](openapi.yaml). Every failure answers with `{ "error
 - **Per-card last-write-wins by `reviewedAt`**: `ON CONFLICT ... DO UPDATE ... WHERE excluded.reviewed_at >=
   card_progress.reviewed_at` runs inside a single `BEGIN IMMEDIATE` transaction. `deleted: true` rows are
   tombstones for card/chapter/study resets (`reviewedAt` = deletion time). Deleting a study also marks its
-  progress rows as deleted tombstones so they stop travelling in full syncs.
+  progress rows as deleted tombstones and bumps their `reviewed_at` to at least the study tombstone's
+  `updatedAt`, so stale concurrent non-deleted card writes cannot revive them. Study tombstones travel
+  in both delta and full syncs so clients never resurrect deleted studies.
 - **Study list last writer wins by `updatedAt`**, including `deleted: true` tombstones. Legacy clients
   sending `updatedAt: 0` get server current time.
 - **Stats last writer wins by `updatedAt`**: `GET /sync` returns `stats` only when its row is newer than

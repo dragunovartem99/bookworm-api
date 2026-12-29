@@ -72,6 +72,9 @@ Contract in [`openapi.yaml`](openapi.yaml). Every failure answers with `{ "error
 - **Sequence cursor**: a non-empty `POST /sync` batch increments `users.seq` by one and stamps written rows
   with the new batch `seq`. Empty batches are read-only and leave `seq` unchanged. If a client sends a
   cursor ahead of the server's (e.g. after a database restore), it is clamped safely.
+- **Database epoch**: every `/sync` response carries `epoch`, a random ID stored in `app_meta` on first
+  database creation. Deleting the SQLite file creates a new `epoch`; clients that see their stored
+  `epoch` change discard local card progress and gamification stats to match the fresh server.
 
 ## Configuration
 

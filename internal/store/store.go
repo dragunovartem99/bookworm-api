@@ -49,6 +49,7 @@ type UserStats struct {
 
 type Store struct {
 	db             *sql.DB
+	epoch          string
 	upsertStudy    *sql.Stmt
 	upsertProgress *sql.Stmt
 	upsertStats    *sql.Stmt
@@ -71,6 +72,11 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apply migrations: %w", err)
 	}
+	epoch, err := ensureEpoch(db)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("ensure epoch: %w", err)
+	}
 
 	upsertStudy, err := db.Prepare(upsertStudySQL)
 	if err != nil {
@@ -89,7 +95,7 @@ func Open(path string) (*Store, error) {
 	}
 
 	return &Store{
-		db: db, upsertStudy: upsertStudy, upsertProgress: upsertProgress, upsertStats: upsertStats,
+		db: db, epoch: epoch, upsertStudy: upsertStudy, upsertProgress: upsertProgress, upsertStats: upsertStats,
 	}, nil
 }
 

@@ -29,7 +29,8 @@ func TestSyncGoldenContract(t *testing.T) {
 	}
 
 	var snap struct {
-		Seq     int64 `json:"seq"`
+		Seq     int64  `json:"seq"`
+		Epoch   string `json:"epoch"`
 		Studies []struct {
 			UpdatedAt *int64 `json:"updatedAt"`
 		} `json:"studies"`
@@ -51,6 +52,9 @@ func TestSyncGoldenContract(t *testing.T) {
 		if card.Deleted {
 			foundDeleted = true
 		}
+	}
+	if snap.Epoch == "" {
+		t.Fatalf("missing database epoch in response: %s", rec.Body.String())
 	}
 	if !foundDeleted || len(snap.Studies) != 1 || snap.Studies[0].UpdatedAt == nil {
 		t.Fatalf("missing tombstone or updatedAt in response: %s", rec.Body.String())

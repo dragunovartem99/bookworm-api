@@ -17,6 +17,7 @@ type SyncInput struct {
 
 type Snapshot struct {
 	Seq      int64          `json:"seq"`
+	Epoch    string         `json:"epoch"`
 	Studies  []Study        `json:"studies"`
 	Progress []CardProgress `json:"progress"`
 	Stats    *UserStats     `json:"stats,omitempty"`
@@ -35,6 +36,7 @@ func (s *Store) Changes(ctx context.Context, userID string, since int64) (Snapsh
 	if err != nil {
 		return Snapshot{}, err
 	}
+	snapshot.Epoch = s.epoch
 	if err := tx.Commit(); err != nil {
 		return Snapshot{}, err
 	}
@@ -62,6 +64,7 @@ func (s *Store) Sync(ctx context.Context, userID string, input SyncInput) (Snaps
 		if err != nil {
 			return Snapshot{}, err
 		}
+		snapshot.Epoch = s.epoch
 		if err := tx.Commit(); err != nil {
 			return Snapshot{}, err
 		}
@@ -134,6 +137,7 @@ WHERE lichess_id = ? AND substr(card_key, 1, ?) = ? AND deleted = 0
 		return Snapshot{}, err
 	}
 	snapshot.Seq = batchSeq
+	snapshot.Epoch = s.epoch
 
 	if err := appendLosingStudies(ctx, tx, userID, losingStudyIDs, &snapshot); err != nil {
 		return Snapshot{}, err

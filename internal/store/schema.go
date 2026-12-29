@@ -33,6 +33,16 @@ CREATE TABLE IF NOT EXISTS card_progress (
 	PRIMARY KEY (lichess_id, card_key)
 );
 CREATE INDEX IF NOT EXISTS card_progress_seq ON card_progress (lichess_id, seq);
+
+CREATE TABLE IF NOT EXISTS user_stats (
+	lichess_id   TEXT PRIMARY KEY REFERENCES users (lichess_id) ON DELETE CASCADE,
+	total_points INTEGER NOT NULL DEFAULT 0,
+	streak_days  INTEGER NOT NULL DEFAULT 0,
+	last_day     TEXT NOT NULL DEFAULT '',
+	updated_at   INTEGER NOT NULL DEFAULT 0,
+	seq          INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS user_stats_seq ON user_stats (lichess_id, seq);
 `
 
 const upsertStudySQL = `
@@ -59,4 +69,18 @@ ON CONFLICT (lichess_id, card_key) DO UPDATE SET
 	reviewed_at = excluded.reviewed_at,
 	seq         = excluded.seq
 WHERE excluded.reviewed_at >= card_progress.reviewed_at
+`
+
+// Stats use one row per user with last-write-wins by updated_at, matching the
+// conflict semantics of card progress and keeping the seq cursor on acceptance.
+const upsertStatsSQL = `
+INSERT INTO user_stats (lichess_id, total_points, streak_days, last_day, updated_at, seq)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (lichess_id) DO UPDATE SET
+	total_points = excluded.total_points,
+	streak_days  = excluded.streak_days,
+	last_day     = excluded.last_day,
+	updated_at   = excluded.updated_at,
+	seq          = excluded.seq
+WHERE excluded.updated_at >= user_stats.updated_at
 `

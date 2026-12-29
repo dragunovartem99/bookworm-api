@@ -15,6 +15,8 @@ In one SQLite file (`modernc.org/sqlite`, pure Go, no CGO):
   No PGNs, no move trees.
 - `card_progress`: `cardKey` → `dueAt`, `interval`, `reviews`, `lapses`, `reviewedAt` (Unix milliseconds
   for times), plus `seq`. Only reviewed cards exist; new cards are not stored.
+- `user_stats`: optional one row per user with gamification counters — `totalPoints`, `streakDays`, `lastDay`
+  and `updatedAt` (last writer wins by `updatedAt`), plus `seq`. Synced through the `stats` field of `/sync`.
 
 Signing in does not require a password or an allow-list: any Lichess account can sign in and sees only its
 own rows. Sessions are stateless HMAC-SHA256 tokens (`SESSION_SECRET`), valid for 90 days, so no session
